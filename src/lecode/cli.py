@@ -32,6 +32,7 @@ from lecode.agent.tools.base import ToolContext
 from lecode.auth import AuthError, resolve_api_key
 from lecode.config.loader import config_dir, find_config_file, load_config
 from lecode.config.models import AuthPolicy, Config, ThinkingLevel
+from lecode.context.skills import SkillRegistry, load_skills
 from lecode.deps import find_missing_binaries, format_missing_error
 from lecode.extras import herdr
 from lecode.extras.background import BACKGROUND_EXTRA
@@ -392,6 +393,17 @@ def _tool_filter(allowed_tools: str | None) -> list[str] | None:
     return [name.strip() for name in allowed_tools.split(",") if name.strip()]
 
 
+def _prompt_with_skills(prompt: str, names: list[str], registry: SkillRegistry) -> str:
+    bodies = []
+    for name in dict.fromkeys(names):
+        skill = registry.get(name)
+        if skill is None:
+            available = ", ".join(item.name for item in registry.list()) or "none"
+            raise ValueError(f"unknown skill '{name}' (available: {available})")
+        bodies.append(skill.body)
+    return "\n\n".join([*bodies, prompt])
+
+
 def _init_telemetry(config: Config) -> None:
     """Start Sentry/OTel if configured; problems degrade to warnings."""
     for warning in init_telemetry(config.telemetry, version=__version__):
@@ -424,6 +436,7 @@ def run_headless(
     tls_verify: bool = True,
     read_only: bool = False,
     allowed_tools: str | None = None,
+    skills: list[str] | None = None,
     max_turns: int | None = None,
     worktree: str | None = None,
     max_cost: float | None = None,
@@ -449,6 +462,14 @@ def run_headless(
         tls_verify=tls_verify,
         max_turns=max_turns,
     )
+    cwd = Path.cwd()
+    skill_registry = load_skills(cwd) if skills else None
+    if skill_registry is not None:
+        try:
+            prompt = _prompt_with_skills(prompt, skills or [], skill_registry)
+        except ValueError as e:
+            typer.echo(f"error: {e}", err=True)
+            return EXIT_STARTUP
     _init_telemetry(config)
 
     if _output is not None:
@@ -460,7 +481,6 @@ def run_headless(
         typer.echo(f"error: {e}", err=True)
         return EXIT_STARTUP
 
-    cwd = Path.cwd()
     wt_info: WorktreeInfo | None = None
     project_root = resolve_project_root(cwd)
     if worktree is not None:
@@ -488,6 +508,7 @@ def run_headless(
         auto_approve=True,
         mode="readonly" if read_only else None,
         allowed_tools=_tool_filter(allowed_tools),
+        skill_registry=skill_registry,
         catalog=models.catalog,
         project_root=project_root,
         scope=wt_info.branch if wt_info is not None else None,
@@ -1204,6 +1225,10 @@ def callback(
     allowed_tools: Annotated[
         str | None, typer.Option("--allowed-tools", help="Comma-separated tool allowlist.")
     ] = None,
+    skill: Annotated[
+        list[str] | None,
+        typer.Option("--skill", help="Load a skill into the headless prompt (repeatable)."),
+    ] = None,
     max_turns: Annotated[
         int | None, typer.Option("--max-turns", help="Maximum agent turns.")
     ] = None,
@@ -1276,6 +1301,11 @@ def callback(
                 prompt is None or setup or hooks_test or loop is not None or chain is not None
             ):
                 typer.echo("error: --max-cost and --timeout require --prompt", err=True)
+                raise typer.Exit(EXIT_STARTUP)
+            if skill and (
+                prompt is None or setup or hooks_test or loop is not None or chain is not None
+            ):
+                typer.echo("error: --skill requires --prompt", err=True)
                 raise typer.Exit(EXIT_STARTUP)
             if setup:
                 raise typer.Exit(run_setup())
@@ -1364,6 +1394,7 @@ def callback(
                     tls_verify=not no_tls_verify,
                     read_only=read_only,
                     allowed_tools=allowed_tools,
+                    skills=skill,
                     max_turns=max_turns,
                     worktree=worktree,
                     max_cost=max_cost,

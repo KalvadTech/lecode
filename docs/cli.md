@@ -17,6 +17,22 @@ $X.XXXX` summary goes to stderr, so scripts can pipe the answer cleanly.
 Incomplete accounting uses `cost: known $X.XXXX`; this is only the known
 portion of spending, not a complete total.
 
+## `--skill`
+
+For single-prompt headless runs, `--skill NAME` injects the full skill body
+before the prompt. Repeat it to load multiple skills in order; repeated names
+are loaded once. Skills come from the usual project and global directories,
+and `register_cmd` is not required. Unknown names fail with exit code `2`
+before creating a session or calling the model.
+
+```sh
+lecode -p "Extract text from report.pdf" --skill pdf
+lecode -p "Review this change" --skill project-conventions --skill review
+```
+
+The option requires `--prompt`; it does not apply to interactive, loop, or
+chain mode.
+
 ## Exit codes
 
 Headless, loop, and chain modes use these exit codes:
