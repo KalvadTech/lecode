@@ -52,6 +52,7 @@ dev = [
     "pytest-asyncio==1.5.0",
     "respx==0.23.1",
     "ruff==0.17.5",
+    "ty==1.4.0",
 ]
 
 [tool.pytest.ini_options]
@@ -73,3 +74,9 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["B011"]
+
+[tool.ty.environment]
+python-version = "3.15"
+
+[tool.ty.src]
+include = ["src"]
