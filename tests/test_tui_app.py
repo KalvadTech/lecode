@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from io import StringIO
-from typing import Any, ClassVar
 
 import pytest
 from prompt_toolkit.formatted_text import to_formatted_text
@@ -12,6 +11,14 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 from tests.fakes import FakeProvider, sample_catalog
+from tests.tui_helpers import (
+    BlockingProvider,
+    FakeTui,
+    _name_prompt,
+    make_app,
+    make_blocking_app,
+    wait_for,
+)
 from typer.testing import CliRunner
 
 from lecode.agent.builder import build_runtime
@@ -19,65 +26,9 @@ from lecode.cli import app as cli_app
 from lecode.config.models import Config
 from lecode.memory import MemoryStore, memory_root
 from lecode.providers.catalog import Catalog
-from lecode.providers.types import Done, TokenDelta
 from lecode.session.storage import SessionStore
 from lecode.tui.app import QUEUE_LIMIT, TuiApp
 from lecode.tui.statusline import StatusLineState
-
-
-def make_app(tmp_path, monkeypatch, script, config=None):
-    """A TuiApp over a FakeProvider with a recorded console."""
-    monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("LECODE_SKILLS_DIR", str(tmp_path / "global-skills"))
-    monkeypatch.chdir(tmp_path)
-    config = config or Config()
-    config.notifications.enabled = False  # never play sounds in tests
-    store = SessionStore()
-    session = store.create("test-session", tmp_path, model=config.llm.model)
-    runtime = build_runtime(config, tmp_path, session=session, store=store)
-    provider = FakeProvider(script)
-    out = StringIO()
-    console = Console(record=True, file=out, width=200)
-    app = TuiApp(
-        config, runtime, provider, session, store, console=console, catalog=sample_catalog()
-    )
-    return app, provider, out
-
-
-class BlockingProvider:
-    """Streams nothing until ``release`` is set; then a short answer."""
-
-    def __init__(self) -> None:
-        self.requests: list[dict[str, Any]] = []
-        self.release = asyncio.Event()
-        self.blocked = True
-
-    def stream_chat(self, messages, model, tools=None, **kwargs):
-        self.requests.append({"messages": [dict(m) for m in messages], "model": model})
-        return self._stream()
-
-    async def _stream(self):
-        if self.blocked:
-            await self.release.wait()
-        yield TokenDelta(text="done")
-        yield Done(finish_reason="stop")
-
-
-def make_blocking_app(tmp_path, monkeypatch, config=None):
-    app, _, out = make_app(tmp_path, monkeypatch, [], config=config)
-    provider = BlockingProvider()
-    app._runner.provider = provider
-    return app, provider, out
-
-
-async def wait_for(cond, timeout=5.0):
-    """Poll ``cond`` until true; fail the test on timeout."""
-    for _ in range(int(timeout / 0.01)):
-        if cond():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("condition not met within timeout")
-
 
 # -- submissions / runner wiring --------------------------------------------
 
@@ -1596,24 +1547,6 @@ async def test_pipe_draft_persisted_on_eof_exit(tmp_path, monkeypatch):
 runner = CliRunner()
 
 
-class FakeTui:
-    """Records construction args; ``run`` does nothing and exits 0."""
-
-    instances: ClassVar[list[FakeTui]] = []
-
-    def __init__(self, config, runtime, provider, session, store, **kwargs):
-        self.config = config
-        self.runtime = runtime
-        self.session = session
-        FakeTui.instances.append(self)
-
-    async def run(self) -> int:
-        return 0
-
-    def attach_worktree(self, manager, info, original_cwd) -> None:
-        self.worktree = info
-
-
 @pytest.fixture
 def cli_env(tmp_path, monkeypatch):
     """Isolated cwd + config dir; deps check, provider, prompt and TuiApp faked."""
@@ -1625,13 +1558,6 @@ def cli_env(tmp_path, monkeypatch):
     FakeTui.instances = []
     monkeypatch.setattr("lecode.tui.app.TuiApp", FakeTui)
     return tmp_path
-
-
-def _name_prompt(value):
-    async def _prompt(store, **kwargs):
-        return value
-
-    return _prompt
 
 
 def test_cli_abort_exits_zero_without_session(cli_env, monkeypatch):

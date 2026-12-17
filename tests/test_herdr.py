@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 
-from tests.test_tui_app import make_app
 from tests.test_tui_permission import wait_for
+from tests.tui_helpers import make_app
 
 from lecode.extras import herdr
 from lecode.permission import AllowOnce, Deny

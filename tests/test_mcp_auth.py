@@ -217,7 +217,7 @@ async def test_oauth_conflicts_with_static_authorization_header(cfg_env):
 
 async def test_mcp_auth_and_logout_commands(tmp_path, monkeypatch):
     from tests.test_mcp import mock_server_config
-    from tests.test_tui_app import make_app
+    from tests.tui_helpers import make_app
 
     app, _, out = make_app(tmp_path, monkeypatch, [])
     config = Config()
@@ -251,7 +251,7 @@ async def test_mcp_auth_and_logout_commands(tmp_path, monkeypatch):
 
 
 async def test_mcp_status_lists_auth_required(tmp_path, monkeypatch):
-    from tests.test_tui_app import make_app
+    from tests.tui_helpers import make_app
 
     app, _, out = make_app(tmp_path, monkeypatch, [])
     config = Config()

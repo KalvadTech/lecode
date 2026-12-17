@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-from io import StringIO
 
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
-from rich.console import Console
 from tests.fakes import FakeProvider
+from tests.tui_helpers import build_tui_app, wait_for
 
-from lecode.agent.builder import build_runtime
 from lecode.agent.runner import AgentRunner
 from lecode.agent.tools.base import ToolRegistry
 from lecode.config.models import Config
@@ -19,7 +17,6 @@ from lecode.hooks.runner import HookDispatcher, HookHandler
 from lecode.providers.openai_compat import ProviderError
 from lecode.session.compaction import compact_session
 from lecode.session.storage import SessionStore
-from lecode.tui.app import TuiApp
 
 
 def log_dispatcher(tmp_path, *events: str) -> tuple[HookDispatcher, object]:
@@ -134,27 +131,8 @@ def make_app(tmp_path, monkeypatch, script, hooks: dict[str, list[str]] | None =
     config = Config()
     config.notifications.enabled = False  # never play sounds in tests
     config.hooks = hooks or {}
-    store = SessionStore()
-    session = store.create("s", tmp_path, model=config.llm.model)
-    runtime = build_runtime(config, tmp_path, session=session, store=store)
-    out = StringIO()
-    app = TuiApp(
-        config,
-        runtime,
-        FakeProvider(script),
-        session,
-        store,
-        console=Console(record=True, file=out, width=200),
-    )
+    app, out = build_tui_app(tmp_path, FakeProvider(script), config)
     return app, out
-
-
-async def wait_for(cond, timeout=5.0):
-    for _ in range(int(timeout / 0.01)):
-        if cond():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("condition not met within timeout")
 
 
 async def test_tui_user_prompt_submit_deny_blocks(tmp_path, monkeypatch):

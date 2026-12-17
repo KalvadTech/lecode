@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tests.test_tui_app import make_app, make_blocking_app, wait_for
+from tests.tui_helpers import make_app, make_blocking_app, wait_for
 
 from lecode.session.model import EventRecord
 from lecode.session.storage import SessionStore

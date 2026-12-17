@@ -4,19 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-from io import StringIO
 
 import pytest
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
-from rich.console import Console
 from tests.fakes import FakeProvider
 from tests.test_tui_permission import wait_for
+from tests.tui_helpers import build_tui_app
 
-from lecode.agent.builder import build_runtime
 from lecode.config.models import Config
-from lecode.session.storage import SessionStore
-from lecode.tui.app import TuiApp
 from lecode.tui.question import QuestionPrompt, question_heading, question_hint, question_rows
 from lecode.tui.statusline import StatusLineState
 
@@ -173,18 +169,7 @@ def make_app(tmp_path, monkeypatch, script):
     monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
     config = Config()
     config.notifications.enabled = False  # never play sounds in tests
-    store = SessionStore()
-    session = store.create("s", tmp_path, model=config.llm.model)
-    runtime = build_runtime(config, tmp_path, session=session, store=store)
-    out = StringIO()
-    app = TuiApp(
-        config,
-        runtime,
-        FakeProvider(script),
-        session,
-        store,
-        console=Console(record=True, file=out, width=200),
-    )
+    app, out = build_tui_app(tmp_path, FakeProvider(script), config)
     return app, out
 
 

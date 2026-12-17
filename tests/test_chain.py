@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from tests.fakes import FakeProvider
-from tests.test_tui_app import make_app
+from tests.tui_helpers import make_app
 from typer.testing import CliRunner
 
 from lecode.agent.runner import AgentRunner
@@ -113,7 +113,7 @@ async def test_chain_command_needs_topic(tmp_path, monkeypatch):
 
 
 async def test_chain_command_busy_refused(tmp_path, monkeypatch):
-    from tests.test_tui_app import make_blocking_app, wait_for
+    from tests.tui_helpers import make_blocking_app, wait_for
 
     app, provider, out = make_blocking_app(tmp_path, monkeypatch)
     await app._submit("first")
