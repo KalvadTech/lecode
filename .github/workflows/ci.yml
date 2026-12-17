@@ -56,5 +56,8 @@ jobs:
       - name: ruff format check
         run: uv run ruff format --check
 
+      - name: ty check
+        run: uv run ty check
+
       - name: pytest
         run: uv run python -m pytest
