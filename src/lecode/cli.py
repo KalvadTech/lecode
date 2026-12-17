@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import re
 import sys
@@ -1081,7 +1082,7 @@ def run_interactive(
                 progress.step(step)
     except Exception:
         # The loading screen is informational; it must never break startup.
-        pass
+        logging.getLogger(__name__).debug("loading steps failed", exc_info=True)
 
     # The chat opens immediately: the model-catalog fetch runs as a
     # background task alongside the TUI (bound late via set_catalog), and

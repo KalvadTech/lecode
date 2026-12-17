@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import stat
 import time
@@ -320,6 +321,7 @@ async def _live_model_details(provider: str, base_url: str, api_key: str) -> dic
             entries = await asyncio.wait_for(fetch_remote_catalog(client), 5.0)
         return {e.id: e for e in entries}
     except Exception:
+        logging.getLogger(__name__).debug("model catalog fetch failed", exc_info=True)
         return {}
 
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import logging
 import os
 import time
 from collections.abc import Awaitable, Callable
@@ -275,8 +276,8 @@ class BackgroundTaskManager:
                 task = asyncio.ensure_future(result)
                 self._notify_tasks.add(task)
                 task.add_done_callback(self._notify_tasks.discard)
-        except Exception:
-            pass  # notifications never break the task
+        except Exception:  # notifications never break the task
+            logging.getLogger(__name__).debug("background notify failed", exc_info=True)
 
     # -- internals --------------------------------------------------------------------
 
