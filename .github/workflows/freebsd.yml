@@ -1,0 +1,38 @@
+name: freebsd
+
+# GitHub has no FreeBSD runners, so this boots a FreeBSD VM. It is slow
+# (dependencies without FreeBSD wheels build from source), so it runs weekly
+# and on demand instead of on every push.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test on FreeBSD
+        uses: vmactions/freebsd-vm@v1.6.1
+        with:
+          release: "15.2"
+          usesh: true
+          prepare: |
+            pkg install -y git python315 uv fd-find ripgrep rust
+          run: |
+            set -e
+            cat > /usr/local/bin/rtk <<'EOF'
+            #!/bin/sh
+            # Minimal rtk shim: `rtk rewrite` passes stdin through unchanged.
+            if [ "$1" = "rewrite" ]; then cat; else exit 0; fi
+            EOF
+            chmod +x /usr/local/bin/rtk
+            export UV_PYTHON_DOWNLOADS=never
+            # Lint and type checks are OS-independent and run in ci.yml; skip
+            # building ruff and ty from source here.
+            uv sync --python python3.15 --extra telemetry \
+              --no-install-package ruff --no-install-package ty
+            uv run --no-sync python -m pytest

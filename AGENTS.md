@@ -2,7 +2,8 @@
 
 ## Development and verification
 
-- Python minimum is 3.15; CI tests 3.15 on Linux/macOS. Use `uv`;
+- Python minimum is 3.15; CI tests 3.15 on Linux/macOS, and `freebsd.yml` runs
+  the suite in a FreeBSD VM weekly or on demand. Use `uv`;
   `uv sync --extra telemetry` includes the optional dependencies exercised in CI.
 - Run checks from the repo root, in CI order:
   ```sh
