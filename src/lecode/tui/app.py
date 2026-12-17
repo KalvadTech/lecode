@@ -1336,7 +1336,31 @@ class TuiApp:
         # The chatbox: a framed input area directly above the statusline.
         # Enter submits the text into the transcript above (see _enter).
         self._chatbox = Frame(self._input_area, title="message")
-        buffer = self._input_area.buffer
+        picker_panel = self._build_picker_panel(self._input_area.buffer)
+        app = Application(
+            layout=Layout(HSplit([live_area, roster_area, self._chatbox, picker_panel, toolbar])),
+            style=Style.from_dict(
+                {
+                    "picker-menu": f"bg:{PICKER_MENU_BG} {self._theme.muted}",
+                    "picker-menu frame.border": self._theme.muted,
+                    "picker-menu.command": self._theme.text,
+                    "picker-menu.selected": f"{self._theme.accent} bold",
+                    "picker-menu cursor-line": f"bg:{PICKER_MENU_SELECTED_BG}",
+                }
+            ),
+            key_bindings=self._build_keybindings(),
+            full_screen=False,
+            mouse_support=False,
+            paste_mode=True,  # bracketed paste: multiline pastes never submit
+            input=input,
+            output=output,
+        )
+        if isinstance(app.input, Vt100Input):
+            self._patch_vt100_parser(app.input)
+        return app
+
+    def _build_picker_panel(self, buffer: Buffer) -> ConditionalContainer:
+        """The themed dropdown for completions and ``ask_user`` questions."""
 
         @Condition
         def picker_menu_visible() -> bool:
@@ -1428,7 +1452,7 @@ class TuiApp:
                     return question_hint(question, pending.custom)
             return " ↑↓ navigate  Enter/Tab select  Esc close"
 
-        picker_panel = ConditionalContainer(
+        return ConditionalContainer(
             Frame(
                 HSplit(
                     [
@@ -1452,77 +1476,60 @@ class TuiApp:
             ),
             picker_menu_visible,
         )
-        app = Application(
-            layout=Layout(HSplit([live_area, roster_area, self._chatbox, picker_panel, toolbar])),
-            style=Style.from_dict(
-                {
-                    "picker-menu": f"bg:{PICKER_MENU_BG} {self._theme.muted}",
-                    "picker-menu frame.border": self._theme.muted,
-                    "picker-menu.command": self._theme.text,
-                    "picker-menu.selected": f"{self._theme.accent} bold",
-                    "picker-menu cursor-line": f"bg:{PICKER_MENU_SELECTED_BG}",
-                }
-            ),
-            key_bindings=self._build_keybindings(),
-            full_screen=False,
-            mouse_support=False,
-            paste_mode=True,  # bracketed paste: multiline pastes never submit
-            input=input,
-            output=output,
-        )
-        if isinstance(app.input, Vt100Input):
-            parser = app.input.vt100_parser
-            get_match = parser._get_match
-            feed_key = parser.feed_key_callback
-            xterm_alt = False
 
-            def match_xterm_unicode(sequence: str):
-                match = get_match(sequence)
-                if match is not None:
-                    return match
-                modified = re.fullmatch(r"\x1b\[27;([234]);([0-9]{1,7})~", sequence)
-                if modified:
-                    code = int(modified[2])
-                    if 127 < code <= 0x10FFFF and chr(code).isprintable():
-                        char = chr(code)
-                        return char if modified[1] == "2" else (Keys.Escape, char)
-                # Num/Caps Lock never matters; Shift only changes keys we do not
-                # bind (Shift+Backspace acts as Backspace). Alt+F-key is Esc then F-key.
-                for mask in (_LOCK_BITS, _SHIFT_BIT, _ALT_BIT):
-                    stripped = _drop_modifiers(sequence, mask)
-                    if stripped is None:
-                        continue
-                    if len(stripped) == 1:
-                        base = get_match(stripped) or stripped
-                    else:
-                        base = match_xterm_unicode(stripped)
-                    if base is None:
-                        return None
-                    if mask != _ALT_BIT:
-                        return base
-                    ok = isinstance(base, str) or (isinstance(base, Keys) and base != Keys.Ignore)
-                    return (Keys.Escape, base) if ok else Keys.Ignore
-                # Any other chord (Ctrl+1, Super+x...) is unbound: swallow it, not as text.
-                return Keys.Ignore if _CSI_KEY_RE.fullmatch(sequence) else None
+    def _patch_vt100_parser(self, vt100_input: Vt100Input) -> None:
+        """Decode xterm modifyOtherKeys/CSI-u chords the stock parser misses."""
+        parser = vt100_input.vt100_parser
+        get_match = parser._get_match
+        feed_key = parser.feed_key_callback
+        xterm_alt = False
 
-            def normalize_xterm_shift(key: KeyPress) -> None:
-                nonlocal xterm_alt
-                if key.key == Keys.Ignore and key.data.startswith("\x1b[>4;"):
-                    self._key_mode_restore = "\x1b[<u" + key.data
-                    return
-                if xterm_alt:
-                    xterm_alt = False
-                    if len(key.key) == 1 and not key.data:
-                        key = KeyPress(key.key, key.key)
-                elif key.key == Keys.Escape and key.data.startswith(("\x1b[27;3;", "\x1b[27;4;")):
-                    xterm_alt = True
-                if key.data.startswith("\x1b[") and len(key.key) == 1:
+        def match_xterm_unicode(sequence: str):
+            match = get_match(sequence)
+            if match is not None:
+                return match
+            modified = re.fullmatch(r"\x1b\[27;([234]);([0-9]{1,7})~", sequence)
+            if modified:
+                code = int(modified[2])
+                if 127 < code <= 0x10FFFF and chr(code).isprintable():
+                    char = chr(code)
+                    return char if modified[1] == "2" else (Keys.Escape, char)
+            # Num/Caps Lock never matters; Shift only changes keys we do not
+            # bind (Shift+Backspace acts as Backspace). Alt+F-key is Esc then F-key.
+            for mask in (_LOCK_BITS, _SHIFT_BIT, _ALT_BIT):
+                stripped = _drop_modifiers(sequence, mask)
+                if stripped is None:
+                    continue
+                if len(stripped) == 1:
+                    base = get_match(stripped) or stripped
+                else:
+                    base = match_xterm_unicode(stripped)
+                if base is None:
+                    return None
+                if mask != _ALT_BIT:
+                    return base
+                ok = isinstance(base, str) or (isinstance(base, Keys) and base != Keys.Ignore)
+                return (Keys.Escape, base) if ok else Keys.Ignore
+            # Any other chord (Ctrl+1, Super+x...) is unbound: swallow it, not as text.
+            return Keys.Ignore if _CSI_KEY_RE.fullmatch(sequence) else None
+
+        def normalize_xterm_shift(key: KeyPress) -> None:
+            nonlocal xterm_alt
+            if key.key == Keys.Ignore and key.data.startswith("\x1b[>4;"):
+                self._key_mode_restore = "\x1b[<u" + key.data
+                return
+            if xterm_alt:
+                xterm_alt = False
+                if len(key.key) == 1 and not key.data:
                     key = KeyPress(key.key, key.key)
-                feed_key(key)
+            elif key.key == Keys.Escape and key.data.startswith(("\x1b[27;3;", "\x1b[27;4;")):
+                xterm_alt = True
+            if key.data.startswith("\x1b[") and len(key.key) == 1:
+                key = KeyPress(key.key, key.key)
+            feed_key(key)
 
-            parser._get_match = match_xterm_unicode  # ty: ignore[invalid-assignment]
-            parser.feed_key_callback = normalize_xterm_shift
-        return app
+        parser._get_match = match_xterm_unicode  # ty: ignore[invalid-assignment]
+        parser.feed_key_callback = normalize_xterm_shift
 
     # -- the driver -----------------------------------------------------------
 
