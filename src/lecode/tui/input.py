@@ -25,6 +25,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Iterable
 from itertools import islice
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from prompt_toolkit.application.run_in_terminal import run_in_terminal
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
@@ -33,6 +34,9 @@ from prompt_toolkit.history import History
 
 from lecode.extras.proc import run_proc
 from lecode.session.model import EventRecord
+
+if TYPE_CHECKING:
+    from lecode.session.storage import Session, SessionStore
 
 #: Maximum number of history entries offered to the editor.
 HISTORY_CAP = 1000
@@ -56,7 +60,7 @@ _WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012
 class SessionHistory(History):
     """Per-session prompt_toolkit history with a draft slot, in the JSONL."""
 
-    def __init__(self, store: object, session: object, cap: int = HISTORY_CAP) -> None:
+    def __init__(self, store: SessionStore, session: Session, cap: int = HISTORY_CAP) -> None:
         super().__init__()
         self._store = store
         self._session = session
@@ -82,7 +86,7 @@ class SessionHistory(History):
         self._strings = strings[-self._cap :]
         self._draft = draft
 
-    def rebind(self, session: object) -> None:
+    def rebind(self, session: Session) -> None:
         """Point at another session (``/new``, ``/resume`` mid-TUI)."""
         self._session = session
         self._load()

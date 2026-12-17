@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import json
 import sqlite3
@@ -234,7 +235,7 @@ class FactStore:
             connection.execute("DELETE FROM facts WHERE id = ?", (fact_id,))
             return True
 
-    def pending_forgets(self, session_id: str) -> list[str]:
+    def pending_forgets(self, session_id: str) -> builtins.list[str]:
         """Content-free operation IDs awaiting this exact source session's marker."""
         if self._connection is None and not self.path.exists():
             return []
@@ -246,7 +247,7 @@ class FactStore:
             )
         ]
 
-    def pending_forget_sessions(self, fact_id: str) -> list[str]:
+    def pending_forget_sessions(self, fact_id: str) -> builtins.list[str]:
         if self._connection is None and not self.path.exists():
             return []
         return [
@@ -425,7 +426,7 @@ class FactStore:
         )
         return Fact(*row) if row is not None else None
 
-    def provenance(self, fact_id: str) -> list[Provenance]:
+    def provenance(self, fact_id: str) -> builtins.list[Provenance]:
         fact_id = _text(fact_id, "fact_id")
         if self._connection is None and not self.path.exists():
             return []
@@ -436,7 +437,7 @@ class FactStore:
         )
         return [Provenance(*row) for row in rows]
 
-    def search(self, query: str, *, limit: int = 20, offset: int = 0) -> list[Fact]:
+    def search(self, query: str, *, limit: int = 20, offset: int = 0) -> builtins.list[Fact]:
         """Bounded literal substring search of project facts (unverified data)."""
         query = _text(query, "query")
         _integer(limit, "limit", 1)
@@ -452,7 +453,7 @@ class FactStore:
             )
         ]
 
-    def list(self, *, limit: int = 50, offset: int = 0) -> list[Fact]:
+    def list(self, *, limit: int = 50, offset: int = 0) -> builtins.list[Fact]:
         """Bounded ID-ordered inspection; callers must validate evidence before using it."""
         _integer(limit, "limit", 1)
         _integer(offset, "offset")

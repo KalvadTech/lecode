@@ -496,7 +496,7 @@ async def cmd_permissions(app: TuiApp, args: list[str]) -> None:
     if mode not in PERMISSION_MODES:
         app.feed.error(f"unknown mode: {mode} (modes: {', '.join(PERMISSION_MODES)})")
         return
-    app.set_permission_mode(mode)
+    app.set_permission_mode(cast(PermissionMode, mode))
     app.feed.info(f"permission mode: {mode}")
 
 
@@ -737,7 +737,9 @@ async def cmd_agents(app: TuiApp, args: list[str]) -> None:
     for agent in agents.subagents():
         marker = " (current)" if agent.name == current else ""
         lines.append(f"  {agent.name}{marker} — {agent.description}")
-    hidden = [agents.get(name) for name in agents.names() if agents.get(name).hidden]
+    hidden = [
+        agent for name in agents.names() if (agent := agents.get(name)) is not None and agent.hidden
+    ]
     if hidden:
         lines.append("hidden:")
         for agent in hidden:

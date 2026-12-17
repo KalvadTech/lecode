@@ -8,6 +8,7 @@
   ```sh
   uv run ruff check
   uv run ruff format --check
+  uv run ty check
   uv run python -m pytest
   ```
 - Focused test: `uv run python -m pytest tests/test_agent_builder.py`; append

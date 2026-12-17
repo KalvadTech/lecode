@@ -19,7 +19,7 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import IO, Any
 
 from lecode.agent.tools.base import Tool, ToolContext, ToolResult
 from lecode.extras.proc import ProcResult
@@ -51,7 +51,7 @@ async def _run_shell(
     max_bytes: int,
     *,
     shell: str | None = None,
-    on_chunk: Callable[[bytes], None] | None = None,
+    on_chunk: Callable[[bytes], object] | None = None,
     proc_slot: dict[str, Any] | None = None,
 ) -> tuple[bytes, int, bool, bool, bool]:
     """Run a shell command; see the return tuple described below.
@@ -78,6 +78,8 @@ async def _run_shell(
     )
     if proc_slot is not None:
         proc_slot["proc"] = proc
+    stdout = proc.stdout
+    assert stdout is not None
     buffer = bytearray()
     deadline = time.monotonic() + timeout
     idle_deadline = time.monotonic() + idle_timeout
@@ -91,7 +93,7 @@ async def _run_shell(
                 idle_killed = not timed_out
                 break
             try:
-                chunk = await asyncio.wait_for(proc.stdout.read(65536), timeout=wait)
+                chunk = await asyncio.wait_for(stdout.read(65536), timeout=wait)
             except TimeoutError:
                 timed_out = time.monotonic() >= deadline
                 idle_killed = not timed_out
@@ -120,7 +122,7 @@ async def _run_shell(
                         await asyncio.sleep(0.01)
                     # Catch children spawned while the first signal killed the shell.
                     _kill_tree(proc)
-                    while await proc.stdout.read(65536):
+                    while await stdout.read(65536):
                         pass
                     await proc.wait()
 
@@ -130,7 +132,7 @@ async def _run_shell(
     return bytes(buffer), exit_code, timed_out, idle_killed, interrupted
 
 
-def _save_overflow(output: BinaryIO) -> tuple[Path, str, str]:
+def _save_overflow(output: IO[bytes]) -> tuple[Path, str, str]:
     from lecode.config.loader import config_dir
 
     overflow_dir = config_dir() / "overflow"

@@ -9,6 +9,7 @@ session store.
 
 from __future__ import annotations
 
+import builtins
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -72,7 +73,7 @@ class CommandRegistry:
         """Exact lookup only."""
         return self._commands.get(name)
 
-    def list(self) -> list[SlashCommand]:
+    def list(self) -> builtins.list[SlashCommand]:
         """All commands, sorted by name."""
         return [self._commands[name] for name in sorted(self._commands)]
 

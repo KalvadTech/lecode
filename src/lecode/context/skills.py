@@ -12,6 +12,7 @@ packs collect warnings, never crash.
 
 from __future__ import annotations
 
+import builtins
 import os
 import re
 from dataclasses import dataclass
@@ -95,7 +96,7 @@ class SkillRegistry:
     """The discovered skills plus load warnings."""
 
     def __init__(
-        self, skills: dict[str, Skill] | None = None, warnings: list[str] | None = None
+        self, skills: dict[str, Skill] | None = None, warnings: builtins.list[str] | None = None
     ) -> None:
         self._skills = dict(skills or {})
         self.warnings = list(warnings or [])
@@ -103,7 +104,7 @@ class SkillRegistry:
     def __len__(self) -> int:
         return len(self._skills)
 
-    def list(self) -> list[Skill]:
+    def list(self) -> builtins.list[Skill]:
         """All skills, sorted by name."""
         return [self._skills[name] for name in sorted(self._skills)]
 

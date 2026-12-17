@@ -75,9 +75,11 @@ class JsonRpcClient:
     async def _send(self, payload: dict[str, Any]) -> None:
         body = json.dumps(payload).encode("utf-8")
         frame = f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+        stdin = self._process.stdin
+        assert stdin is not None
         async with self._write_lock:
-            self._process.stdin.write(frame)
-            await self._process.stdin.drain()
+            stdin.write(frame)
+            await stdin.drain()
 
     # -- reader loop -----------------------------------------------------------
 
@@ -95,6 +97,7 @@ class JsonRpcClient:
     async def _read_message(self) -> dict[str, Any] | None:
         """Read one framed message; ``None`` on clean EOF before any header."""
         stdout = self._process.stdout
+        assert stdout is not None
         length: int | None = None
         saw_header = False
         while True:

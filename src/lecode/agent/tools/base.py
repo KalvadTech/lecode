@@ -19,6 +19,7 @@ from typing import Any
 from lecode.config.models import Config
 from lecode.permission import AllowAlways, Decision, Deny, PermissionChecker
 from lecode.permission.checker import CheckResult
+from lecode.providers.types import ChatMessage
 from lecode.telemetry import capture_exception, record_tool_call
 
 #: Cap on tool-argument JSON size (guard against runaway payloads).
@@ -179,7 +180,7 @@ class ToolRegistry:
 
     async def dispatch(
         self, call_id: str, name: str, args_json: str, ctx: ToolContext
-    ) -> dict[str, Any]:
+    ) -> ChatMessage:
         """Permission-check, parse, and run one tool call; never raises.
 
         Returns a ``role: tool`` message dict for the conversation history.
@@ -189,7 +190,7 @@ class ToolRegistry:
 
     async def dispatch_result(
         self, call_id: str, name: str, args_json: str, ctx: ToolContext
-    ) -> tuple[dict[str, Any], ToolResult]:
+    ) -> tuple[ChatMessage, ToolResult]:
         """Like :meth:`dispatch`, but also returns the :class:`ToolResult`.
 
         The runner uses this to report error status through its events
@@ -199,7 +200,7 @@ class ToolRegistry:
         # Wire content: normally the text; tools may attach content parts
         # (the read tool's image rendering) via result metadata.
         content = result.metadata.get("content_parts") or result.content
-        message = {
+        message: ChatMessage = {
             "role": "tool",
             "tool_call_id": call_id,
             "name": name,

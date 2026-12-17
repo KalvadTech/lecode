@@ -18,6 +18,13 @@ repos:
         types_or: [python]
         pass_filenames: true
 
+      - id: ty
+        name: ty check
+        entry: uv run ty check
+        language: system
+        types_or: [python]
+        pass_filenames: false
+
       - id: pytest
         name: pytest
         entry: uv run python -m pytest -q
