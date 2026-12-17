@@ -1,0 +1,15 @@
+{
+  "rtk_version": "rtk 1.4.0",
+  "rewrite": {
+    "git status": {"stdout": "rtk git status", "exit": 3},
+    "ls -la": {"stdout": "rtk ls -la", "exit": 3},
+    "cargo test": {"stdout": "rtk cargo test", "exit": 3},
+    "grep -rn foo src": {"stdout": "rtk grep -rn foo src", "exit": 3},
+    "cat README.md": {"stdout": "rtk read README.md", "exit": 3},
+    "mycmd --flag": {"stdout": "", "exit": 1},
+    "echo hi": {"stdout": "", "exit": 1}
+  },
+  "run": {
+    "git status": {"stdout": "* main\nA  tracked.txt\n?? untracked.txt\n", "exit": 0}
+  }
+}
