@@ -27,7 +27,7 @@ from prompt_toolkit import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.document import Document
-from prompt_toolkit.filters import Condition
+from prompt_toolkit.filters import Condition, Filter
 from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples
 from prompt_toolkit.input import Input
 from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
@@ -941,23 +941,19 @@ class TuiApp:
         task.add_done_callback(_done)
 
     def _build_keybindings(self) -> KeyBindings:
+        # Registration order matters: for the same keys, later bindings win.
         kb = KeyBindings()
         approval_pending = Condition(lambda: self._approval.is_pending)
         question_pending = Condition(lambda: self._question.is_pending)
+        self._bind_approval_keys(kb, approval_pending)
+        self._bind_question_keys(kb, question_pending)
+        self._bind_navigation_keys(kb, ~approval_pending & ~question_pending)
+        self._bind_submit_keys(kb)
+        self._bind_editing_keys(kb)
+        return kb
 
-        def question_nav() -> bool:
-            # Arrows/space/tab drive the picker while the input is empty and
-            # the user is browsing options; once they start typing a custom
-            # answer (or pick the custom row) they should edit it normally.
-            pending = self._question.pending
-            return (
-                self._input_area is not None
-                and not self._input_area.buffer.text.strip()
-                and pending is not None
-                and not pending.custom
-            )
-
-        question_picker = question_pending & Condition(question_nav)
+    def _bind_approval_keys(self, kb: KeyBindings, approval_pending: Condition) -> None:
+        """y/a/n/Esc answer a pending tool approval."""
 
         @kb.add("y", filter=approval_pending)
         def _approve_once(event: Any) -> None:
@@ -978,6 +974,23 @@ class TuiApp:
         @kb.add("escape", filter=approval_pending)
         def _deny_escape(event: Any) -> None:
             self._resolve_approval(Deny())
+
+    def _bind_question_keys(self, kb: KeyBindings, question_pending: Condition) -> None:
+        """Arrows/space/Tab/Esc drive a pending ``ask_user`` question picker."""
+
+        def question_nav() -> bool:
+            # Arrows/space/tab drive the picker while the input is empty and
+            # the user is browsing options; once they start typing a custom
+            # answer (or pick the custom row) they should edit it normally.
+            pending = self._question.pending
+            return (
+                self._input_area is not None
+                and not self._input_area.buffer.text.strip()
+                and pending is not None
+                and not pending.custom
+            )
+
+        question_picker = question_pending & Condition(question_nav)
 
         @kb.add("up", filter=question_picker)
         def _question_up(event: Any) -> None:
@@ -1005,6 +1018,8 @@ class TuiApp:
             event.current_buffer.reset()
             self._invalidate()
 
+    def _bind_navigation_keys(self, kb: KeyBindings, no_prompt: Filter) -> None:
+        """Detail panel scrolling and Esc to close panels and completion menus."""
         detail_open = Condition(lambda: self._detail_run_id is not None)
 
         @kb.add("pageup", filter=detail_open)
@@ -1021,7 +1036,7 @@ class TuiApp:
                 self._roster_window.vertical_scroll += 5
                 self._invalidate()
 
-        @kb.add("escape", filter=~approval_pending & ~question_pending)
+        @kb.add("escape", filter=no_prompt)
         def _close_completion_menu(event: Any) -> None:
             # Approval and question prompts own Escape while pending; an open
             # detail panel closes before anything else. Then dismiss the
@@ -1048,6 +1063,9 @@ class TuiApp:
             text = buffer.document.text_before_cursor
             if text.startswith("/") and command_arg_context(buffer.document, self._commands):
                 self._no_match_dismissed = text  # dismiss the argument inert row
+
+    def _bind_submit_keys(self, kb: KeyBindings) -> None:
+        """Enter, Alt-Enter, newline, Ctrl-C/D, and Tab."""
 
         @kb.add("enter")
         def _enter(event: Any) -> None:
@@ -1131,6 +1149,9 @@ class TuiApp:
             else:
                 self.cycle_agent()
 
+    def _bind_editing_keys(self, kb: KeyBindings) -> None:
+        """Emacs-style kill/yank and Ctrl-G to edit in ``$EDITOR``."""
+
         @kb.add("c-k")
         def _ctrl_k(event: Any) -> None:
             buf = event.current_buffer
@@ -1181,8 +1202,6 @@ class TuiApp:
                 buf.cursor_position = len(edited)
 
             self._spawn(_edit())
-
-        return kb
 
     def _accept_completion(self, buffer: Buffer) -> None:
         """Fill in the highlighted completion (first when none) and close the menu.
