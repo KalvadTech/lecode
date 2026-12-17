@@ -101,20 +101,11 @@ def _project_evidence(text, quote, messages):
     return False
 
 
-async def learn(provider, store, session, model, prefix, *, ctx, config, catalog, on_usage):
-    from lecode.session.compaction import _line, context_limits, estimate_request, priced_usage
+_CANDIDATE_KEYS = frozenset({"text", "source_seqs", "kind", "quote", "conflicts", "proposal"})
 
-    if not learning_allowed(ctx, store, session, config):
-        return
-    facts = ctx.extras["facts"]
-    root = ctx.project_root or resolve_project_root(ctx.cwd)
-    generation = facts.generation()
-    version = store.source_version(session, sync=True)
-    if version is None:
-        return
-    origin_id, origin_path = session.id, session.path
-    window, headroom = context_limits(model, config, catalog)
-    output = min(OUTPUT_TOKENS, headroom)
+
+def _learn_records(prefix, line_for):
+    """Raw user/assistant/tool records from ``prefix``, within the input budget."""
     records = []
     budget = INPUT_BYTES
     for record in prefix:
@@ -122,15 +113,17 @@ async def learn(provider, store, session, model, prefix, *, ctx, config, catalog
             continue
         if record.role not in {"user", "assistant", "tool"}:
             continue
-        line = _line(record.message, budget - 64)
+        line = line_for(record.message, budget - 64)
         if line is None:
             break
         item = {"seq": record.seq, "message": json.loads(line)}
         budget -= len(json.dumps(item, ensure_ascii=False).encode())
         records.append(item)
-    if not records:
-        return
-    payload = {"messages": records, "existing_facts": [], "source_ranges": []}
+    return records
+
+
+def _existing_facts(store, facts, root, payload):
+    """Valid facts the extractor may name as conflicts; also listed in ``payload``."""
     existing = {}
     recall = RecallContext(store, facts, root)
     for fact in facts.list():
@@ -141,25 +134,17 @@ async def learn(provider, store, session, model, prefix, *, ctx, config, catalog
             break
         existing[fact.id] = fact
         payload["existing_facts"].append(item)
-    request = [
-        {"role": "system", "content": LEARN_PROMPT},
-        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-    ]
-    while records and (
-        estimate_request(request) + output > window
-        or len(request[1]["content"].encode()) > INPUT_BYTES - 2048
-    ):
-        records.pop()
-        request[1]["content"] = json.dumps(payload, ensure_ascii=False)
-    if not records:
-        return
-    supplied = {item["seq"]: item["message"] for item in records}
+    return existing
+
+
+def _source_snapshots(store, session, root, supplied):
+    """Snapshots per single message and per complete exchange; ``None`` if any is invalid."""
     # Capture immutable persisted snapshots BEFORE awaiting the extraction model.
     snapshots = {}
     for seq in supplied:
         snapshot = store.source_snapshot(session.id, seq, seq, project_root=root)
         if snapshot.status != "valid":
-            return
+            return None
         snapshots[(seq,)] = snapshot
     exchange = []
     for seq, message in supplied.items():
@@ -174,6 +159,136 @@ async def learn(provider, store, session, model, prefix, *, ctx, config, catalog
                 if snapshot.status == "valid" and snapshot.ref.seqs == tuple(exchange):
                     snapshots[tuple(exchange)] = snapshot
             exchange = []
+    return snapshots
+
+
+def _response_candidates(completed, output, reason_counts):
+    """The candidate list from a well-formed reply; ``None`` (reason counted) otherwise."""
+    if not isinstance(completed.content, str):
+        reason_counts["response_schema"] += 1
+        return None
+    if len(completed.content.encode()) > output * 3:
+        reason_counts["output_too_large"] += 1
+        return None
+    if completed.tool_calls:
+        reason_counts["unexpected_tool_calls"] += 1
+        return None
+    if completed.finish_reason not in {None, "stop", "end_turn"}:
+        reason_counts["incomplete_response"] += 1
+        return None
+    try:
+        data = json.loads(completed.content, object_pairs_hook=_unique_object)
+    except ValueError:
+        reason_counts["invalid_json"] += 1
+        return None
+    if not isinstance(data, dict) or set(data) != {"candidates"}:
+        reason_counts["response_schema"] += 1
+        return None
+    candidates = data["candidates"]
+    if not isinstance(candidates, list) or len(candidates) > MAX_CANDIDATES:
+        reason_counts["response_schema"] += 1
+        return None
+    return candidates
+
+
+def _candidate_rejection(candidate, supplied, snapshots, existing):
+    """Why ``candidate`` fails validation, or ``None`` when it is acceptable."""
+    if not isinstance(candidate, dict) or set(candidate) != _CANDIDATE_KEYS:
+        return "candidate_schema"
+    if (
+        candidate["kind"] not in ("explicit_user_preference", "verified_project_fact")
+        or type(candidate["proposal"]) is not bool
+    ):
+        return "candidate_schema"
+    text, quote, seqs = candidate["text"], candidate["quote"], candidate["source_seqs"]
+    if not isinstance(text, str) or not isinstance(quote, str) or not text or "\x00" in text:
+        return "invalid_text"
+    try:
+        oversized = len(text.encode()) > TEXT_BYTES or len(quote.encode()) > TEXT_BYTES
+    except UnicodeEncodeError:
+        return "invalid_text"
+    if oversized:
+        return "invalid_text"
+    if (
+        not isinstance(seqs, list)
+        or not seqs
+        or len(seqs) > 200
+        or any(type(seq) is not int or seq not in supplied for seq in seqs)
+        or tuple(seqs) not in snapshots
+    ):
+        return "invalid_source"
+    if (
+        not isinstance(candidate["conflicts"], list)
+        or len(candidate["conflicts"]) > len(existing)
+        or any(not isinstance(id, str) or id not in existing for id in candidate["conflicts"])
+    ):
+        return "invalid_conflicts"
+    if candidate["kind"] == "explicit_user_preference":
+        source = supplied[seqs[0]]
+        if re.search(
+            r"\b(this (task|turn|session)|for now|today|temporar\w*|only)\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return "temporary_preference"
+        if len(seqs) != 1 or source.get("role") != "user":
+            return "invalid_preference_source"
+        # Model classifies intent; exact attribution below is not semantic proof.
+        content = snapshots[tuple(seqs)].messages[0].get("content")
+        if not isinstance(content, str) or quote not in content or text != quote:
+            return "exact_text_mismatch"
+    elif not _project_evidence(text, quote, [supplied[seq] for seq in seqs]):
+        return "unverified_project_evidence"
+    return None
+
+
+def _needs_proposal(candidate):
+    return bool(
+        candidate["conflicts"]
+        or candidate["proposal"]
+        or re.search(
+            r"\b(correction|instead|no longer|rather than|actually)\b",
+            candidate["text"],
+            re.IGNORECASE,
+        )
+    )
+
+
+async def learn(provider, store, session, model, prefix, *, ctx, config, catalog, on_usage):
+    from lecode.session.compaction import _line, context_limits, estimate_request, priced_usage
+
+    if not learning_allowed(ctx, store, session, config):
+        return
+    facts = ctx.extras["facts"]
+    root = ctx.project_root or resolve_project_root(ctx.cwd)
+    generation = facts.generation()
+    version = store.source_version(session, sync=True)
+    if version is None:
+        return
+    origin_id, origin_path = session.id, session.path
+    window, headroom = context_limits(model, config, catalog)
+    output = min(OUTPUT_TOKENS, headroom)
+    records = _learn_records(prefix, _line)
+    if not records:
+        return
+    payload = {"messages": records, "existing_facts": [], "source_ranges": []}
+    existing = _existing_facts(store, facts, root, payload)
+    request = [
+        {"role": "system", "content": LEARN_PROMPT},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+    ]
+    while records and (
+        estimate_request(request) + output > window
+        or len(request[1]["content"].encode()) > INPUT_BYTES - 2048
+    ):
+        records.pop()
+        request[1]["content"] = json.dumps(payload, ensure_ascii=False)
+    if not records:
+        return
+    supplied = {item["seq"]: item["message"] for item in records}
+    snapshots = _source_snapshots(store, session, root, supplied)
+    if snapshots is None:
+        return
     payload["source_ranges"] = [list(seqs) for seqs in snapshots if len(seqs) > 1]
     request[1]["content"] = json.dumps(payload, ensure_ascii=False)
     if (
@@ -196,102 +311,14 @@ async def learn(provider, store, session, model, prefix, *, ctx, config, catalog
             reason_counts["response_schema"] += 1
             return
         usage = priced_usage(completed.usage, model, catalog)
-        if not isinstance(completed.content, str):
-            reason_counts["response_schema"] += 1
-            return
-        if len(completed.content.encode()) > output * 3:
-            reason_counts["output_too_large"] += 1
-            return
-        if completed.tool_calls:
-            reason_counts["unexpected_tool_calls"] += 1
-            return
-        if completed.finish_reason not in {None, "stop", "end_turn"}:
-            reason_counts["incomplete_response"] += 1
-            return
-        try:
-            data = json.loads(completed.content, object_pairs_hook=_unique_object)
-        except ValueError:
-            reason_counts["invalid_json"] += 1
-            return
-        if not isinstance(data, dict) or set(data) != {"candidates"}:
-            reason_counts["response_schema"] += 1
-            return
-        candidates = data["candidates"]
-        if not isinstance(candidates, list) or len(candidates) > MAX_CANDIDATES:
-            reason_counts["response_schema"] += 1
+        candidates = _response_candidates(completed, output, reason_counts)
+        if candidates is None:
             return
         status = "rejected" if candidates else "no_candidates"
         for candidate in candidates:
-            if not isinstance(candidate, dict) or set(candidate) != {
-                "text",
-                "source_seqs",
-                "kind",
-                "quote",
-                "conflicts",
-                "proposal",
-            }:
-                reason_counts["candidate_schema"] += 1
-                continue
-            if (
-                candidate["kind"] not in ("explicit_user_preference", "verified_project_fact")
-                or type(candidate["proposal"]) is not bool
-            ):
-                reason_counts["candidate_schema"] += 1
-                continue
-            text, quote, seqs = candidate["text"], candidate["quote"], candidate["source_seqs"]
-            if (
-                not isinstance(text, str)
-                or not isinstance(quote, str)
-                or not text
-                or "\x00" in text
-            ):
-                reason_counts["invalid_text"] += 1
-                continue
-            try:
-                oversized = len(text.encode()) > TEXT_BYTES or len(quote.encode()) > TEXT_BYTES
-            except UnicodeEncodeError:
-                reason_counts["invalid_text"] += 1
-                continue
-            if oversized:
-                reason_counts["invalid_text"] += 1
-                continue
-            if (
-                not isinstance(seqs, list)
-                or not seqs
-                or len(seqs) > 200
-                or any(type(seq) is not int or seq not in supplied for seq in seqs)
-                or tuple(seqs) not in snapshots
-            ):
-                reason_counts["invalid_source"] += 1
-                continue
-            if (
-                not isinstance(candidate["conflicts"], list)
-                or len(candidate["conflicts"]) > len(existing)
-                or any(
-                    not isinstance(id, str) or id not in existing for id in candidate["conflicts"]
-                )
-            ):
-                reason_counts["invalid_conflicts"] += 1
-                continue
-            if candidate["kind"] == "explicit_user_preference":
-                source = supplied[seqs[0]]
-                if re.search(
-                    r"\b(this (task|turn|session)|for now|today|temporar\w*|only)\b",
-                    text,
-                    re.IGNORECASE,
-                ):
-                    reason_counts["temporary_preference"] += 1
-                    continue
-                if len(seqs) != 1 or source.get("role") != "user":
-                    reason_counts["invalid_preference_source"] += 1
-                    continue
-                # Model classifies intent; exact attribution below is not semantic proof.
-                content = snapshots[tuple(seqs)].messages[0].get("content")
-                if not isinstance(content, str) or quote not in content or text != quote:
-                    reason_counts["exact_text_mismatch"] += 1
-                    continue
-            elif not _project_evidence(text, quote, [supplied[seq] for seq in seqs]):
-                reason_counts["unverified_project_evidence"] += 1
+            reason = _candidate_rejection(candidate, supplied, snapshots, existing)
+            if reason is not None:
+                reason_counts[reason] += 1
                 continue
             if (
                 not learning_allowed(ctx, store, session, config)
@@ -303,19 +330,14 @@ async def learn(provider, store, session, model, prefix, *, ctx, config, catalog
                 reason_counts["stale_context"] += 1
                 proposals.clear()
                 return
-            if (
-                candidate["conflicts"]
-                or candidate["proposal"]
-                or re.search(
-                    r"\b(correction|instead|no longer|rather than|actually)\b", text, re.IGNORECASE
-                )
-            ):
-                proposals.append({**candidate, "source": asdict(snapshots[tuple(seqs)].ref)})
+            source = snapshots[tuple(candidate["source_seqs"])]
+            if _needs_proposal(candidate):
+                proposals.append({**candidate, "source": asdict(source.ref)})
                 status = "proposed"
                 continue
             facts.remember(
-                text,
-                snapshots[tuple(seqs)].ref,
+                candidate["text"],
+                source.ref,
                 sessions=store,
                 project_root=root,
                 expected_generation=generation,
