@@ -50,6 +50,7 @@ dev = [
     "pyte==0.8.2",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
+    "pytest-cov==7.1.0",
     "respx==0.23.1",
     "ruff==0.17.5",
     "ty==1.4.0",
@@ -63,6 +64,14 @@ markers = [
     "needs_rg: requires the ripgrep (rg) binary on PATH",
     "needs_rtk: requires the rtk binary on PATH",
 ]
+
+[tool.coverage.run]
+source = ["lecode"]
+
+[tool.coverage.report]
+fail_under = 92
+skip_covered = true
+show_missing = true
 
 [tool.ruff]
 target-version = "py315"
