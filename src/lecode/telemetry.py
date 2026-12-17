@@ -103,7 +103,10 @@ def init_telemetry(config: TelemetryConfig, *, version: str = "") -> list[str]:
                 metric_readers=[reader],
             )
             metrics.set_meter_provider(_provider)
-            _meter = metrics.get_meter("lecode", version=version or None)
+            _meter = metrics.get_meter(
+                "lecode",
+                version=version or None,  # ty: ignore[invalid-argument-type]
+            )
         except ImportError:
             warnings.append("telemetry: opentelemetry-sdk not installed (pip extra: telemetry)")
         except Exception as e:

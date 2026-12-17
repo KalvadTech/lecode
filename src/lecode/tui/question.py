@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from prompt_toolkit.formatted_text import StyleAndTextTuples
 
 #: Cap on one rendered option line.
 _OPTION_MAX_LEN = 100
@@ -61,14 +64,14 @@ def question_hint(question: dict[str, Any], custom: bool = False) -> str:
 
 def question_rows(
     question: dict[str, Any], highlight: int, selected: set[int]
-) -> list[tuple[str, str]]:
+) -> StyleAndTextTuples:
     """Styled ``(style, text)`` rows for the picker panel's option list.
 
     The final row is the always-present free-text affordance; its index is
     ``len(options)`` and selecting it enters custom-answer mode.
     """
     multi = bool(question.get("multi_select"))
-    rows: list[tuple[str, str]] = []
+    rows: StyleAndTextTuples = []
     for i, option in enumerate(question["options"]):
         if i:
             rows.append(("", "\n"))

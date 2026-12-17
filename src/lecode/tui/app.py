@@ -17,6 +17,7 @@ import contextlib
 import os
 import re
 import sys
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
@@ -27,7 +28,7 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition
-from prompt_toolkit.formatted_text import ANSI
+from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples
 from prompt_toolkit.input import Input
 from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
 from prompt_toolkit.input.vt100 import Vt100Input
@@ -53,10 +54,12 @@ from lecode.agent.runner import (
     Error,
     LlmCall,
     LlmResponse,
+    OnEvent,
     QueuedMessage,
     Reasoning,
     Retrying,
     Review,
+    RunResult,
     Token,
     ToolCall,
     ToolResult,
@@ -229,11 +232,12 @@ def _register_key_sequences() -> None:
 
     for code in range(32, 127):
         char = chr(code)
-        ANSI_SEQUENCES.setdefault(f"\x1b[27;2;{code}~", char)
+        # Printable chars are not Keys members, but the parser passes them through.
+        ANSI_SEQUENCES.setdefault(f"\x1b[27;2;{code}~", char)  # ty: ignore[no-matching-overload]
         for modifier in (3, 4):
             key = (Keys.Escape, char.upper() if modifier == 4 else char)
-            ANSI_SEQUENCES.setdefault(f"\x1b[{code};{modifier}u", key)
-            ANSI_SEQUENCES.setdefault(f"\x1b[27;{modifier};{code}~", key)
+            ANSI_SEQUENCES.setdefault(f"\x1b[{code};{modifier}u", key)  # ty: ignore[no-matching-overload]
+            ANSI_SEQUENCES.setdefault(f"\x1b[27;{modifier};{code}~", key)  # ty: ignore[no-matching-overload]
 
     for code, key in (
         (9, Keys.ControlI),
@@ -621,8 +625,6 @@ class TuiApp:
         self._status.timed_output_tokens = 0
         self._status.model_elapsed_s = 0.0
         self._input_history.rebind(session)
-        if self._input_area is not None:
-            self._input_area.history = self._input_history
         self._status.session_name = session.name
         self._status.agent = self._agent_name
         if self._worker_manager is not None:
@@ -884,7 +886,10 @@ class TuiApp:
 
     def queued_prompts(self) -> tuple[list[MessageContent], list[MessageContent]]:
         """(steered, queued) pending prompt snapshots for ``/queue``."""
-        return (list(self._steer_queue._queue), list(self._input_queue._queue))
+        return (
+            list(self._steer_queue._queue),  # ty: ignore[missing-attribute]
+            list(self._input_queue._queue),  # ty: ignore[missing-attribute]
+        )
 
     # -- application construction -------------------------------------------
 
@@ -1240,6 +1245,7 @@ class TuiApp:
         key = document.text_before_cursor
         if self._arg_rows_cache is not None and self._arg_rows_cache[0] == key:
             return command, args, partial, self._arg_rows_cache[1]
+        assert command.arg_completions is not None
         rows = command.arg_completions(self, args) or []
         self._arg_rows_cache = (key, rows)
         return command, args, partial, rows
@@ -1352,7 +1358,7 @@ class TuiApp:
                 label = f"/{no_match[0].name}"
             return f" {label}  {count} {'match' if count == 1 else 'matches'}"
 
-        def menu_rows() -> list[tuple[str, str]]:
+        def menu_rows() -> StyleAndTextTuples:
             if self._question.is_pending:
                 pending = self._question.pending
                 question = self._question.current()
@@ -1495,7 +1501,7 @@ class TuiApp:
                     key = KeyPress(key.key, key.key)
                 feed_key(key)
 
-            parser._get_match = match_xterm_unicode
+            parser._get_match = match_xterm_unicode  # ty: ignore[invalid-assignment]
             parser.feed_key_callback = normalize_xterm_shift
         return app
 
@@ -1690,6 +1696,7 @@ class TuiApp:
                     return
                 self._input_history.append_string(text)
                 self._feed.user_message(f"[@{worker.agent}] {text}")
+                assert self._worker_manager is not None
                 await self._worker_manager.send(worker.id, prompt, steer, from_human=True)
                 self._feed.info(f"sent to @{worker.agent} ({worker.id[:8]})")
                 return
@@ -2090,12 +2097,14 @@ class TuiApp:
     def cancel_turn(self) -> bool:
         """Cancel the in-flight turn (Ctrl-C); ``True`` if one was cancelled."""
         if self._turn_running():
+            assert self._turn_task is not None
             self._root_stopped = True
             self._turn_task.cancel()
             return True
         return False
 
     async def _stop_viewed_worker(self, worker_id: str) -> None:
+        assert self._worker_manager is not None
         await self._worker_manager.stop(worker_id)
         await self._fire_hook(INTERRUPT)
         self._invalidate()
@@ -2104,6 +2113,7 @@ class TuiApp:
         """Cancel a non-turn action (plan loop, ``!cmd`` shell-out); ``True``
         if one was cancelled. Checked by Ctrl-C after :meth:`cancel_turn`."""
         if self.loop_running():
+            assert self._loop_task is not None
             self._loop_task.cancel()
             return True
         if self._shell_task is not None and not self._shell_task.done():
@@ -2257,9 +2267,9 @@ class TuiApp:
         """``/loop``: run a plan loop over this session in the background."""
         command = self._take_command_input()
 
-        async def run_iteration(prompt: str) -> str:
+        async def run_iteration(text: str) -> str:
             nonlocal command
-            prompt = await self._guard_prompt(prompt)
+            prompt = await self._guard_prompt(text)
             if prompt is None:
                 raise _PromptBlocked
             if command is not None:
@@ -2321,7 +2331,12 @@ class TuiApp:
         app = self
 
         class GuardedRunner(AgentRunner):
-            async def run(self, messages: list[dict[str, Any]], **kwargs: Any) -> Any:
+            async def run(
+                self,
+                messages: Sequence[Mapping[str, Any]],
+                on_event: OnEvent | None = None,
+                **kwargs: Any,
+            ) -> RunResult:
                 nonlocal command
                 prompt = await app._guard_prompt(messages[-1]["content"])
                 if prompt is None:
@@ -2329,8 +2344,8 @@ class TuiApp:
                 if command is not None:
                     app._input_history.append_string(command)
                     command = None
-                messages[-1] = {"role": "user", "content": prompt}
-                return await super().run(messages, **kwargs)
+                messages = [*messages[:-1], {"role": "user", "content": prompt}]
+                return await super().run(messages, on_event, **kwargs)
 
         def factory() -> AgentRunner:
             # Fresh runner per phase; no session binding → chain is a side

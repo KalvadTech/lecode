@@ -7,6 +7,7 @@ extensions produce a plain note, never an exception.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -26,7 +27,7 @@ class _Spec:
 
     def __init__(
         self,
-        loader: Any,
+        loader: Callable[[], object],
         defs: dict[str, str],
         containers: frozenset[str] = frozenset(),
     ) -> None:

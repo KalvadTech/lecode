@@ -144,7 +144,7 @@ async def collect(stream: AsyncIterator[StreamEvent]) -> CompletedMessage:
                 finish_reason = event.finish_reason
     except BaseException as exc:
         if isinstance(usage, dict):
-            exc.usage = {**usage, "incomplete": True}
+            exc.usage = {**usage, "incomplete": True}  # ty: ignore[missing-attribute]
         raise
 
     tool_calls: list[ToolCallDict] = [

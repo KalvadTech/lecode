@@ -181,7 +181,7 @@ class BackgroundTaskManager:
             id=task_id,
             kind=kind,
             description=description,
-            task=None,  # type: ignore[arg-type]  # set just below
+            task=None,  # ty: ignore[invalid-argument-type]  # set just below
             log_path=log_dir / f"{task_id}.log",
             term=term,
             kill=kill,

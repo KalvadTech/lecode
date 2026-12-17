@@ -32,7 +32,7 @@ import asyncio
 import contextlib
 import logging
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -140,7 +140,7 @@ def _connect_failure(e: BaseException) -> tuple[str, bool]:
 
 
 @contextlib.contextmanager
-def _quiet_oauth_flow_logs() -> Iterator[None]:
+def _quiet_oauth_flow_logs() -> Generator[None]:
     """Mute the SDK's expected dead-end OAuth logging during automatic connects.
 
     Without stored credentials the SDK still attempts the authorization-code
@@ -306,7 +306,7 @@ class McpManager:
         params = StdioServerParameters(
             command=config.command,
             args=config.args,
-            **({"env": env} if env is not None else {}),
+            env=env,
         )
         devnull = open(os.devnull, "w")  # noqa: SIM115 — closed via the stack
         stack.callback(devnull.close)

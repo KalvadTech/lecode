@@ -24,7 +24,7 @@ import os
 import re
 import sqlite3
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -411,7 +411,7 @@ class SessionStore:
     def append_message(
         self,
         session: Session,
-        message: dict[str, Any],
+        message: Mapping[str, Any],
         usage: dict[str, Any] | None = None,
         *,
         memory_generation: int | None = None,
@@ -676,7 +676,7 @@ class SessionStore:
 
     # -- replay -------------------------------------------------------------
 
-    def _active_tombstones(self, records: list[Record]) -> list[TombstoneRecord]:
+    def _active_tombstones(self, records: Sequence[Record]) -> list[TombstoneRecord]:
         """Tombstones not cancelled by a later ``redo`` event."""
         cancelled = {
             r.data.get("cancels_seq")

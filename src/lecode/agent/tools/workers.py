@@ -319,7 +319,7 @@ class WorkersTool(Tool):
         tool = BashTool()
         run = tool.run
 
-        async def exact_command(args, context):
+        async def exact_command(args: dict[str, Any], context: ToolContext) -> ToolResult:
             if args != {"command": command}:
                 return ToolResult("validation command rewritten by hook; refused", is_error=True)
             root = supervisor.extras.get(_HUMAN_ROOT_EXTRA)
@@ -330,7 +330,7 @@ class WorkersTool(Tool):
                 # separately without rebuilding or widening the supervisor chain.
                 root_tool = BashTool()
 
-                async def execute(approved_args, _):
+                async def execute(approved_args: dict[str, Any], _: ToolContext) -> ToolResult:
                     return await run(approved_args, context)
 
                 async def approve_root(name, args, reason):
@@ -339,7 +339,7 @@ class WorkersTool(Tool):
                     )
                     return await answer if inspect.isawaitable(answer) else answer
 
-                root_tool.run = execute
+                root_tool.run = execute  # ty: ignore[invalid-assignment]
                 _, result = await ToolRegistry([root_tool]).dispatch_result(
                     "human-worker-validation",
                     "bash",
@@ -352,7 +352,7 @@ class WorkersTool(Tool):
                 return result
             return await run(args, context)
 
-        tool.run = exact_command
+        tool.run = exact_command  # ty: ignore[invalid-assignment]
         registry = ToolRegistry([tool])
         ctx.extras["registry"] = registry
         if hooks is not None:

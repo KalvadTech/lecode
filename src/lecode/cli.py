@@ -565,7 +565,7 @@ def run_headless(
     except ProviderError as e:
         if budget is not None and budget.error is not None:
             limit_reason = "cost_limit"
-        error = budget.error if limit_reason else e
+        error = budget.error if budget is not None and limit_reason else e
         typer.echo(f"error: {error}", err=True)
         return EXIT_COST_LIMIT if limit_reason else _provider_exit_code(e)
     except KeyboardInterrupt:
@@ -700,7 +700,7 @@ def run_loop_mode(
 
     async def run_iteration(prompt: str) -> str:
         store.append_message(session, {"role": "user", "content": prompt})
-        messages: list[ChatMessage] = [
+        messages: list[dict[str, Any]] = [
             {"role": "system", "content": runtime.system_prompt},
             *store.load_for_model(session),
         ]

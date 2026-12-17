@@ -23,9 +23,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, cast
 
 from lecode.agent.review import review, user_request
 from lecode.agent.tools.base import ToolContext, ToolRegistry
@@ -43,6 +43,7 @@ from lecode.providers.types import (
     StreamEvent,
     TokenDelta,
     ToolCallDelta,
+    ToolCallDict,
     Usage,
 )
 from lecode.providers.types import (
@@ -187,7 +188,7 @@ AgentEvent = (
 OnEvent = Callable[[AgentEvent], Any]
 
 
-def _prompt_chars(history: list[dict[str, Any]]) -> int:
+def _prompt_chars(history: Sequence[Mapping[str, Any]]) -> int:
     """Text characters in the prompt about to be sent (system + history)."""
     total = 0
     for message in history:
@@ -320,13 +321,13 @@ class AgentRunner:
 
     async def run(
         self,
-        messages: list[ChatMessage],
+        messages: Sequence[Mapping[str, Any]],
         on_event: OnEvent | None = None,
         *,
         expected_generation: int | None = None,
     ) -> RunResult:
         """Run the loop from ``messages`` until done, empty, or max turns."""
-        history: list[ChatMessage] = list(messages)
+        history = list(cast(Sequence[ChatMessage], messages))
         if self._refresh_prompt is not None and self.store is not None and self.session is not None:
             replay = self.store.load_for_model(self.session)
             if replay and replay[0].get("role") == "system" and history[:1] == replay[:1]:
@@ -384,8 +385,8 @@ class AgentRunner:
                 history,
                 force=self.memory_generation() > 0,
                 expected_generation=expected_generation,
-                fresh_request=messages[-1]
-                if messages and messages[-1].get("role") == "user"
+                fresh_request=history[-1]
+                if history and history[-1].get("role") == "user"
                 else None,
             )
             self._request_generation = self._seen_generation
@@ -837,7 +838,7 @@ class AgentRunner:
         usage: dict[str, Any] | None,
         finish_reason: str | None,
     ) -> CompletedMessage:
-        tool_calls = [
+        tool_calls: list[ToolCallDict] = [
             {
                 "id": call["id"],
                 "type": "function",
