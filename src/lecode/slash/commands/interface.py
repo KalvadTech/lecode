@@ -112,6 +112,16 @@ async def cmd_doctor(app: TuiApp, args: list[str]) -> None:
         for warning in loaded.warnings:
             report("warn", f"config warning: {warning}")
 
+    # prompt, project context, skills (as listed at startup)
+    from lecode.tui.loading import context_step, pierre_step, prompt_step, skills_step
+
+    for step in (
+        prompt_step(config),
+        context_step(app.runtime.ctx.cwd),
+        skills_step(app.runtime),
+    ):
+        report(step.status, f"{step.label}: {step.detail}")
+
     # provider + API key (never prints the key)
     try:
         spec = resolve_provider(config)
@@ -183,9 +193,11 @@ async def cmd_doctor(app: TuiApp, args: list[str]) -> None:
     else:
         report("skip", "memory: disabled")
 
-    # hooks, lsp, telemetry
+    # hooks, pierre, lsp, telemetry
     rows = hooks_status(config)
     report("ok", f"hooks: {len(rows)} handler(s)") if rows else report("skip", "hooks: none")
+    pierre = pierre_step(config)
+    report(pierre.status, f"pierre: {pierre.detail}")
     report("ok", "lsp: enabled") if config.lsp.enabled else report("skip", "lsp: disabled")
     telemetry = config.telemetry
     if telemetry.enabled:

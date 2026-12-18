@@ -448,17 +448,8 @@ def test_progressive_steps_collapse_into_ready_line():
     text = out.getvalue()
     lines = [ln for ln in text.splitlines() if ln.startswith(" ")]
     assert lines[-2].startswith(" ! models") and "unavailable" in lines[-2]
-    assert lines[-1].split() == [
-        "✓",
-        "ready",
-        "fix-auth",
-        "·",
-        "new",
-        "session",
-        "·",
-        "42",
-        "tools",
-    ]
+    ready = " ".join(lines[-1].split())
+    assert ready == "✓ ready fix-auth · new session · 42 tools · /doctor for details"
     assert "config" not in text and "hooks" not in text
     assert text.index("██╗") < text.index("! models")
 

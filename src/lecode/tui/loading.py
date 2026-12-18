@@ -183,6 +183,39 @@ def mcp_step(config: Config, mcp_servers: list[ServerStatus] | None = None) -> L
     return LoadStep("mcp", "no servers", SKIP)
 
 
+def prompt_step(config: Config) -> LoadStep:
+    """Which system prompt is in use."""
+    sp = config.llm.system_prompt
+    if sp.custom:
+        detail = "custom override (llm.system_prompt.custom)"
+    elif sp.style == "rich":
+        detail = "rich" + (f" + persona {sp.persona}" if sp.persona else "")
+    else:
+        detail = "minimal"
+    return LoadStep("prompt", detail)
+
+
+def context_step(cwd: Path) -> LoadStep:
+    """The project context files (AGENTS.md, CLAUDE.md) injected."""
+    entries = collect_agents_md(cwd)
+    if entries:
+        return LoadStep("context", _join_names([_rel(p, cwd) for p, _ in entries], cap=4))
+    return LoadStep("context", "no AGENTS.md/CLAUDE.md found", SKIP)
+
+
+def skills_step(runtime: Runtime) -> LoadStep:
+    """The loaded skills, by name."""
+    names = [s.name for s in runtime.skills.list()]
+    return LoadStep("skills", _join_names(names)) if names else LoadStep("skills", "none", SKIP)
+
+
+def pierre_step(config: Config) -> LoadStep:
+    """The post-task reviewer, when on."""
+    if config.pierre.enabled:
+        return LoadStep("pierre", f"reviewing with {config.pierre.model or config.llm.model}")
+    return LoadStep("pierre", "off", SKIP)
+
+
 def build_load_report(
     *,
     config: Config,
@@ -212,30 +245,9 @@ def build_load_report(
     if models is not None:
         steps.append(models)
 
-    # system prompt
-    sp = config.llm.system_prompt
-    if sp.custom:
-        detail = "custom override (llm.system_prompt.custom)"
-    elif sp.style == "rich":
-        detail = "rich" + (f" + persona {sp.persona}" if sp.persona else "")
-    else:
-        detail = "minimal"
-    steps.append(LoadStep("prompt", detail))
-
-    # project context files
-    entries = collect_agents_md(cwd)
-    if entries:
-        names = [_rel(p, cwd) for p, _ in entries]
-        steps.append(LoadStep("context", _join_names(names, cap=4)))
-    else:
-        steps.append(LoadStep("context", "no AGENTS.md/CLAUDE.md found", SKIP))
-
-    # skills
-    skill_names = [s.name for s in runtime.skills.list()]
-    if skill_names:
-        steps.append(LoadStep("skills", _join_names(skill_names)))
-    else:
-        steps.append(LoadStep("skills", "none", SKIP))
+    steps.append(prompt_step(config))
+    steps.append(context_step(cwd))
+    steps.append(skills_step(runtime))
 
     # agents (built-ins are always present; highlight user-defined ones)
     builtin = ("build", "plan", "explore")
@@ -281,12 +293,7 @@ def build_load_report(
     else:
         steps.append(LoadStep("hooks", "none configured", SKIP))
 
-    # pierre (post-task reviewer)
-    if config.pierre.enabled:
-        reviewer = config.pierre.model or config.llm.model
-        steps.append(LoadStep("pierre", f"reviewing with {reviewer}"))
-    else:
-        steps.append(LoadStep("pierre", "off", SKIP))
+    steps.append(pierre_step(config))
 
     # lsp
     steps.append(
@@ -368,9 +375,9 @@ class LoadingProgress:
             self._print(step)
 
     def finish(self) -> None:
-        """Print the one ``ready`` line: session and tools."""
+        """Print the one ``ready`` line: session, tools, and where the details are."""
         details = [s.detail.split("\n")[0] for s in self._steps if s.label in ("session", "tools")]
-        self._print(LoadStep("ready", " · ".join(details) or "lecode"))
+        self._print(LoadStep("ready", " · ".join([*details, "/doctor for details"])))
 
     def _print(self, step: LoadStep) -> None:
         try:
