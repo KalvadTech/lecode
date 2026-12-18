@@ -25,6 +25,7 @@ from lecode.config.models import Config
 from lecode.extras.subagents import SUBAGENT_EVENTS_EXTRA, SubagentError, SubagentProgress
 from lecode.extras.worktree import WorktreeError, WorktreeInfo, WorktreeManager
 from lecode.hooks import SUBAGENT_END, SUBAGENT_START, build_envelope, dispatch_event
+from lecode.providers.types import ChatMessage
 from lecode.session.model import EventRecord, MessageRecord
 from lecode.session.stats import session_stats
 from lecode.session.storage import Session, SessionStore
@@ -603,13 +604,13 @@ class WorkerManager:
         return outstanding
 
     def repair_interrupted_tools(
-        self, session: Session, history: builtins.list[dict] | None = None
+        self, session: Session, history: builtins.list[ChatMessage] | None = None
     ) -> None:
         """Pair persisted calls left by an interrupted run without replaying them."""
         outstanding = self._outstanding(self.store.load_for_model(session))
         live = self._outstanding(history) if history is not None else {}
         for call in outstanding.values():
-            message = {
+            message: ChatMessage = {
                 "role": "tool",
                 "tool_call_id": call["id"],
                 "name": call["function"]["name"],
@@ -630,7 +631,7 @@ class WorkerManager:
         return f"[worker {note['worker_id']} {note['state']}] {note['content']}"
 
     def consume(
-        self, id: str | None, history: builtins.list[dict]
+        self, id: str | None, history: builtins.list[ChatMessage]
     ) -> builtins.list[dict[str, str]]:
         """Append pending inputs durably and to live history at a safe boundary."""
         if self._closed:
@@ -641,7 +642,7 @@ class WorkerManager:
             raise RuntimeError("cannot consume inbox with outstanding tool calls")
         items = self.pending(id) if id is not None else []
         for item in items:
-            message = {"role": "user", "content": item["text"]}
+            message: ChatMessage = {"role": "user", "content": item["text"]}
             self.store.append_message(session, message, usage={"worker_inbox_id": item["id"]})
             history.append(message)
         notes = self.pending_notifications(id)
@@ -700,7 +701,7 @@ class WorkerManager:
     async def boundary(
         self,
         id: str | None,
-        history: builtins.list[dict],
+        history: builtins.list[ChatMessage],
         *,
         completing: bool = False,
         input_ready: Callable[[], bool] | None = None,

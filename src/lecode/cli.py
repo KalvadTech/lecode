@@ -768,7 +768,7 @@ def run_loop_mode(
 
     async def run_iteration(prompt: str) -> str:
         store.append_message(session, {"role": "user", "content": prompt})
-        messages: list[dict[str, Any]] = [
+        messages: list[ChatMessage] = [
             {"role": "system", "content": runtime.system_prompt},
             *store.load_for_model(session),
         ]

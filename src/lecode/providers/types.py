@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any, Literal, Required, TypedDict
+from typing import Any, Literal, Protocol, Required, TypedDict
 
 
 class TextPart(TypedDict, total=False):
@@ -60,6 +60,24 @@ class ChatMessage(TypedDict, total=False):
     tool_calls: list[ToolCallDict]
     tool_call_id: str  # for role="tool" results
     name: str
+
+
+class ChatProvider(Protocol):
+    """The provider seam the agent loop streams through.
+
+    :class:`~lecode.providers.openai_compat.ChatClient`,
+    :class:`~lecode.providers.budget.BudgetedProvider`, and test fakes qualify.
+    """
+
+    def stream_chat(
+        self,
+        messages: list[ChatMessage],
+        model: str,
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
+    ) -> AsyncIterator[StreamEvent]: ...
 
 
 @dataclass(frozen=True)

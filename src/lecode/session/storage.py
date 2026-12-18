@@ -28,8 +28,9 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
+from lecode.providers.types import ChatMessage
 from lecode.session.model import (
     EventRecord,
     MessageRecord,
@@ -745,11 +746,11 @@ class SessionStore:
     def refresh_model_history(
         self,
         session: Session,
-        history: list[dict[str, Any]],
+        history: list[ChatMessage],
         *,
         reset: bool = False,
-        fresh_request: dict[str, Any] | None = None,
-    ) -> list[dict[str, Any]]:
+        fresh_request: ChatMessage | None = None,
+    ) -> list[ChatMessage]:
         """Classify cached persisted content using the same replay/visibility rules."""
         records = self.read_records(session)
         replay = self.load_for_model(session)
@@ -1027,7 +1028,7 @@ class SessionStore:
             return False
         return any(int(start) < t.seq and int(end) > t.up_to_seq for t in tombstones)
 
-    def load_for_model(self, session: Session) -> list[dict[str, Any]]:
+    def load_for_model(self, session: Session) -> list[ChatMessage]:
         """What gets replayed into the model context.
 
         The latest compact event contributes a leading system message with the
@@ -1042,7 +1043,7 @@ class SessionStore:
         clears = [r for r in records if isinstance(r, EventRecord) and r.kind == "clear"]
         clear_from = clears[-1].seq if clears else None
         keep_from: int | None = None
-        out: list[dict[str, Any]] = []
+        out: list[ChatMessage] = []
         if compacts and (clear_from is None or compacts[-1].seq > clear_from):
             latest = compacts[-1]
             valid = self.working_summary(session) is not None
@@ -1054,7 +1055,9 @@ class SessionStore:
         for r in self._visible_messages(records, tombstones):
             if keep_from is not None and r.seq < keep_from:
                 continue
-            out.append({key: value for key, value in r.message.items() if key != "incomplete"})
+            # Persisted messages are the wire messages that were sent.
+            message = {key: value for key, value in r.message.items() if key != "incomplete"}
+            out.append(cast(ChatMessage, message))
         return out
 
     # -- permission grants ----------------------------------------------------

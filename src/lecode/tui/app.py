@@ -108,7 +108,7 @@ from lecode.permission import (
     target_of,
 )
 from lecode.providers.openai_compat import ProviderError
-from lecode.providers.types import ContentPart
+from lecode.providers.types import ChatMessage, ContentPart
 from lecode.session.model import MessageRecord
 from lecode.session.stats import session_stats
 from lecode.slash.catalog import BUILTIN_COMMANDS
@@ -305,7 +305,7 @@ class TuiApp:
         self._git = CachedGitInfo()
         #: Chars-per-token ratio, calibrated per model from real usage (EMA).
         self._char_per_token = 4.0
-        self._history: list[dict[str, Any]] = [{"role": "system", "content": runtime.system_prompt}]
+        self._history: list[ChatMessage] = [{"role": "system", "content": runtime.system_prompt}]
         self._history += store.load_for_model(session)
         # Restore context/cost/token lines from the session's history (resume).
         stats = session_stats(store, session)
@@ -2025,7 +2025,7 @@ class TuiApp:
         return recipient if not parts else recipient + " · " + " · ".join(parts)
 
     async def _run_turn(self, text: MessageContent, *, overlay: str | None = None) -> None:
-        message: dict[str, Any] = {"role": "user", "content": text}
+        message: ChatMessage = {"role": "user", "content": text}
         self._history.append(message)
         self._store.append_message(self._session, message)
         # Live context growth: the submitted message joins the next prompt.
@@ -2141,7 +2141,7 @@ class TuiApp:
             if command is not None:
                 self._input_history.append_string(command)
                 command = None
-            message: dict[str, Any] = {"role": "user", "content": prompt}
+            message: ChatMessage = {"role": "user", "content": prompt}
             self._history.append(message)
             self._store.append_message(self._session, message)
             self._feed.stream_start()

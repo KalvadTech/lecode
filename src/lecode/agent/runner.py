@@ -13,9 +13,9 @@ returned no text and no tool calls three nudges in a row), ``"max_turns"``,
 Provider errors propagate after an ``Error`` event; cancellation propagates
 after partial state is persisted.
 
-The provider seam is duck-typed: anything with ``stream_chat(messages, model,
-tools=...)`` works (:class:`~lecode.providers.openai_compat.ChatClient` and
-the test ``FakeProvider`` both qualify).
+The provider seam is :class:`~lecode.providers.types.ChatProvider`:
+:class:`~lecode.providers.openai_compat.ChatClient` and the test
+``FakeProvider`` both qualify.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import inspect
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from lecode.agent.review import review, user_request
 from lecode.agent.tools.base import ToolContext, ToolRegistry
@@ -38,6 +38,7 @@ from lecode.providers.openai_compat import ProviderError
 from lecode.providers.retry import retry_async
 from lecode.providers.types import (
     ChatMessage,
+    ChatProvider,
     CompletedMessage,
     ReasoningDelta,
     StreamEvent,
@@ -56,6 +57,9 @@ from lecode.session.compaction import (
     request_size,
 )
 from lecode.telemetry import capture_exception, record_turn
+
+if TYPE_CHECKING:
+    from lecode.session.storage import Session, SessionStore
 
 # -- runner events (the plan's taxonomy) --------------------------------------
 
@@ -305,12 +309,12 @@ class AgentRunner:
 
     def __init__(
         self,
-        provider: Any,
+        provider: ChatProvider,
         registry: ToolRegistry,
         ctx: ToolContext,
         *,
-        session: Any | None = None,
-        store: Any | None = None,
+        session: Session | None = None,
+        store: SessionStore | None = None,
         config: Config | None = None,
         steer_queue: asyncio.Queue[Any] | None = None,
         input_queue: asyncio.Queue[Any] | None = None,
