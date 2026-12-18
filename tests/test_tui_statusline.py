@@ -14,6 +14,7 @@ from lecode.tui.statusline import (
     StatusState,
     context_meter,
     format_cost,
+    format_elapsed,
     git_info,
     human_tokens,
     render_statusline,
@@ -158,17 +159,37 @@ def test_awaiting_approval(state, theme):
     assert lines(state, theme)[0].startswith("awaiting approval")
 
 
-def test_queued_and_steered_suffixes(state, theme):
-    state.queued = 2
-    state.steered = 1
+def test_running_shows_elapsed_and_stop_hint(state, theme):
+    state.state = StatusLineState.RUNNING
+    state.activity = "running bash"
+    state.turn_elapsed_s = 185.4
     line1 = lines(state, theme)[0]
-    assert "+2q" in line1
-    assert "+1s" in line1
-    state.queued = 0
-    state.steered = 0
-    line1 = lines(state, theme)[0]
-    assert "+2q" not in line1
-    assert "+1s" not in line1
+    assert line1.startswith(SPINNER_FRAMES[0] + " running bash… 3m05s · ")
+    assert line1.endswith("$0.0123 · ctrl-c stops")
+
+
+def test_stop_hint_only_while_running_and_dropped_first(state, theme):
+    assert "ctrl-c" not in lines(state, theme)[0]
+    state.state = StatusLineState.RUNNING
+    line1 = lines(state, theme, width=70)[0]
+    assert "ctrl-c" not in line1
+    assert "openai/gpt-5-mini" in line1
+
+
+def test_format_elapsed():
+    assert format_elapsed(0) == "0s"
+    assert format_elapsed(59.9) == "59s"
+    assert format_elapsed(60) == "1m00s"
+    assert format_elapsed(3725) == "62m05s"
+
+
+def test_focused_worker_is_named_and_cost_is_total(state, theme):
+    state.focus = "@explore 1a2b3c4d"
+    rendered = lines(state, theme)
+    assert rendered[0].endswith("· total $0.0123")
+    assert "session my-session → @explore 1a2b3c4d" in rendered[1]
+    # the focus outlives optional segments on a narrow terminal
+    assert lines(state, theme, width=50)[1] == "myproj · session my-session → @explore 1a2b3c4d"
 
 
 def test_wide_width_no_truncation(state, theme):

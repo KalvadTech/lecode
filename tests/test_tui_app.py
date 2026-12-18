@@ -821,8 +821,7 @@ async def test_queue_and_steer_while_running(tmp_path, monkeypatch):
     await app._submit("steer-msg", steer=True)
     assert app._input_queue.qsize() == 1
     assert app._steer_queue.qsize() == 1
-    assert app._status.queued == 1
-    assert app._status.steered == 1
+    assert app._chatbox_title() == "message · queue: queued-msg · steer: steer-msg"
     # queued messages are NOT printed while waiting — they are listed in the
     # chatbox title instead
     rendered = out.getvalue()
@@ -846,7 +845,6 @@ async def test_queue_and_steer_while_running(tmp_path, monkeypatch):
     assert rendered.count("> queued-msg") == 1
     assert rendered.count("> steer-msg") == 1
     assert app._chatbox_title() == "message"  # drained: title back to rest
-    assert app._status.queued == 0 and app._status.steered == 0
 
 
 async def test_queue_limit_message(tmp_path, monkeypatch):
@@ -1138,7 +1136,7 @@ async def test_selected_worker_context_and_incomplete_cost_survive_idle(tmp_path
         rendered = "".join(part[1] for part in to_formatted_text(app._toolbar()))
         assert "2.0k/200.0k" in rendered
         assert "anthropic/claude-sonnet-4" in rendered
-        assert "· $0.3000" in rendered
+        assert "· total $0.3000" in rendered
         inp.send_text("follow up\r")
         await wait_for(lambda: "sent to @explore" in out.getvalue())
         await app.worker_manager.wait(worker.id)

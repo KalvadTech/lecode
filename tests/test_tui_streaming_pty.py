@@ -463,7 +463,7 @@ async def test_idle_incomplete_total_and_selected_context_render(tmp_path, monke
         os.write(master, b"/agent 1 focus\r")
         await _wait_for(visible, "2.0k/200.0k")
         os.write(master, b"follow up\r")
-        await _wait_for(visible, "· $0.3000 incomplete")
+        await _wait_for(visible, "· total $0.3000 incomplete")
         os.write(master, b"\x1b")
         await _wait_for(visible, "| message |")
         await _wait_for(visible, "0.1k/1.0M")

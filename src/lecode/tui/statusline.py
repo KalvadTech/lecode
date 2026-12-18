@@ -2,8 +2,11 @@
 
 Two-line layout, state first::
 
-    <state> · <model> [reasoning] · ctx ▓▓▓░░ 84.0k/200k 42% · $0.0123
+    <state> · <model> [reasoning] · ctx ▓▓▓░░ 84.0k/200k 42% · $0.0123 · ctrl-c stops
     <folder> · <branch>@<hash> <diff-stat> · session <name> · agent <agent> · 25.0 tok/s
+
+While a worker is focused, line 2 names it after the session and the cost
+reads ``total $…``: it stays the session-wide spend, workers included.
 
 Not user-configurable. When a line is too wide, optional segments are
 dropped from the end first; only then is the line cut.
@@ -73,12 +76,14 @@ class StatusState:
     cost_usd: float = 0.0
     usage_incomplete: bool = False
     state: StatusLineState = StatusLineState.IDLE
-    queued: int = 0
-    steered: int = 0
     spinner_frame: int = 0
     #: What is running right now ("thinking", "running bash", …); shown with
     #: the spinner instead of a printed activity line (which flickered).
     activity: str | None = None
+    #: Seconds since the current turn started; shown while running.
+    turn_elapsed_s: float = 0.0
+    #: The focused worker (``@explore 1a2b3c4d``); None = the main session.
+    focus: str | None = None
 
 
 def human_tokens(n: int) -> str:
@@ -88,6 +93,14 @@ def human_tokens(n: int) -> str:
     if n >= 100:
         return f"{n / 1000:.1f}k"
     return str(n)
+
+
+def format_elapsed(seconds: float) -> str:
+    """``42s`` under a minute, ``3m05s`` above."""
+    whole = int(seconds)
+    if whole < 60:
+        return f"{whole}s"
+    return f"{whole // 60}m{whole % 60:02d}s"
 
 
 def estimate_tokens(text: str) -> int:
@@ -113,6 +126,7 @@ def _state_segment(state: StatusState) -> tuple[str, str]:
         text = SPINNER_FRAMES[state.spinner_frame % len(SPINNER_FRAMES)]
         if state.activity:
             text += f" {state.activity}…"
+        text += f" {format_elapsed(state.turn_elapsed_s)}"
         color = "accent"
     elif state.state is StatusLineState.AWAITING_APPROVAL:
         text = "awaiting approval"
@@ -123,10 +137,6 @@ def _state_segment(state: StatusState) -> tuple[str, str]:
     else:
         text = "ready"
         color = "success"
-    if state.queued > 0:
-        text += f" +{state.queued}q"
-    if state.steered > 0:
-        text += f" +{state.steered}s"
     return text, color
 
 
@@ -204,15 +214,21 @@ def render_statusline(state: StatusState, theme: Theme, width: int = 100) -> Tex
             ),
             (
                 seg(
+                    ("total " if state.focus else "", theme.muted),
                     (
                         format_cost(state.cost_usd)
                         + (" incomplete" if state.usage_incomplete else ""),
                         theme.warning if state.usage_incomplete else theme.muted,
-                    )
+                    ),
                 ),
                 True,
             ),
-        ],
+        ]
+        + (
+            [(seg(("ctrl-c stops", theme.muted)), False)]
+            if state.state is StatusLineState.RUNNING
+            else []
+        ),
         sep,
         width,
     )
@@ -226,7 +242,11 @@ def render_statusline(state: StatusState, theme: Theme, width: int = 100) -> Tex
         if state.git.diff:
             git.append(f" {state.git.diff}", style=theme.muted)
         segments.append((git, False))
-    segments.append((seg(("session ", theme.muted), (state.session_name, theme.accent)), False))
+    session = seg(("session ", theme.muted), (state.session_name, theme.accent))
+    if state.focus:
+        session.append(" → ", style=theme.muted)
+        session.append(state.focus, style=theme.permission)
+    segments.append((session, state.focus is not None))
     segments.append((seg(("agent ", theme.muted), (state.agent, theme.accent)), False))
     if state.model_elapsed_s > 0:
         speed = state.timed_output_tokens / state.model_elapsed_s

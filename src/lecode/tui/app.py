@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import os
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import replace
@@ -174,7 +175,10 @@ if TYPE_CHECKING:
 QUEUE_LIMIT = 5
 
 #: Spinner/statusline refresh period while the app runs.
-SPINNER_INTERVAL_S = 0.3
+SPINNER_INTERVAL_S = 0.1
+
+#: Spinner ticks between git-info refreshes (about once a second).
+GIT_REFRESH_TICKS = 10
 
 #: Visible rows in a completion dropdown (slash panel and @/./path menu).
 DROPDOWN_MAX_ROWS = 8
@@ -282,6 +286,8 @@ class TuiApp:
         self._roster = AgentRoster()
         #: A focused worker shares this composer; it never opens another TUI.
         self._focused_worker_id: str | None = None
+        #: Monotonic start of the current turn; None while idle.
+        self._turn_started: float | None = None
         self._composer_drafts: dict[str, str] = {}
         self._root_stopped = False
         self._worker_wake_task: asyncio.Task[None] | None = None
@@ -787,6 +793,7 @@ class TuiApp:
                     model=worker.session.meta.model or state.model,
                     context_used=worker.usage_totals.context_tokens,
                     context_window=self._worker_context_window(worker),
+                    focus=f"@{worker.agent} {worker.id[:8]}",
                 )
         text = render_statusline(state, self._theme, width=self._console.width)
         with self._console.capture() as capture:
@@ -1477,11 +1484,21 @@ class TuiApp:
 
     async def _spinner_loop(self) -> None:
         """Advance the spinner and refresh branch/statusline/queue title."""
+        tick = 0
         while True:
             await asyncio.sleep(SPINNER_INTERVAL_S)
+            if self._status.state is StatusLineState.IDLE:
+                self._turn_started = None
+            else:
+                now = time.monotonic()
+                if self._turn_started is None:
+                    self._turn_started = now
+                self._status.turn_elapsed_s = now - self._turn_started
             if self._status.state is StatusLineState.RUNNING:
                 self._status.spinner_frame += 1
-            self._status.git = await self._git.get(self._cwd)
+            if tick % GIT_REFRESH_TICKS == 0:
+                self._status.git = await self._git.get(self._cwd)
+            tick += 1
             # The runner drains the queues mid-turn; keep counts/title live.
             self._sync_queue_status()
 
@@ -1991,8 +2008,6 @@ class TuiApp:
         return None
 
     def _sync_queue_status(self) -> None:
-        self._status.queued = self._input_queue.qsize()
-        self._status.steered = self._steer_queue.qsize()
         if self._chatbox is not None:
             self._chatbox.title = self._chatbox_title()
         self._invalidate()
