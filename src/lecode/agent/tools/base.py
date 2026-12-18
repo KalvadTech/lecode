@@ -10,6 +10,7 @@ Ask becomes a denial ("requires approval"). Deny is never converted.
 
 from __future__ import annotations
 
+import difflib
 import json
 import time
 from dataclasses import dataclass, field
@@ -24,6 +25,24 @@ from lecode.telemetry import capture_exception, record_tool_call
 
 #: Cap on tool-argument JSON size (guard against runaway payloads).
 MAX_ARGS_BYTES = 1_000_000
+
+
+def change_summary(path: Path, cwd: Path, old: str, new: str) -> str:
+    """``src/x.py +3 -1``: a file change for display (``ToolResult.metadata``)."""
+    added = removed = 0
+    diff = difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
+    for row in diff:
+        if row.startswith(("+++", "---")):
+            continue
+        if row.startswith("+"):
+            added += 1
+        elif row.startswith("-"):
+            removed += 1
+    try:
+        shown = str(path.relative_to(cwd))
+    except ValueError:
+        shown = str(path)
+    return f"{shown} +{added} -{removed}"
 
 
 @dataclass
