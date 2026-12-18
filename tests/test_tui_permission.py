@@ -178,7 +178,14 @@ def test_approval_prompt_text():
     assert "allow bash 'ls -la'?" in text
     assert "(y)once" in text and "(a)lways" in text and "(n)deny" in text
     long_target = "x" * 100
-    assert "…" in approval_prompt_text("bash", long_target)
+    long_text = approval_prompt_text("bash", long_target)
+    assert "…" not in long_text
+    assert long_text.splitlines() == [
+        "allow bash? (y)once (a)lways (n)deny, ESC denies",
+        "    " + long_target,
+    ]
+    multi = approval_prompt_text("bash", "echo a\necho b")
+    assert multi.splitlines()[1:] == ["    echo a", "    echo b"]
 
 
 async def test_approval_prompt_request_resolve_cancel():
