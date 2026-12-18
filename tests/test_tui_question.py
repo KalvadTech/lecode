@@ -33,6 +33,13 @@ def rows_text(rows) -> str:
 # -- prompt state + rendering ----------------------------------------------------
 
 
+def test_option_clip_counts_wide_characters():
+    rows = question_rows({"question": "q", "options": [{"label": "字" * 80}]}, 0, set())
+    label = rows[1][1]
+    assert label.endswith("…")
+    assert sum(2 if ch == "字" else 1 for ch in label) <= 100
+
+
 def test_question_heading_and_hint():
     assert question_heading(QUESTIONS[0]) == " ask_user  [design] Which approach? "
     assert "↑↓ navigate" in question_hint(QUESTIONS[0])
