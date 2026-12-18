@@ -1,17 +1,17 @@
 """Startup loading screen.
 
-Progressive: the ASCII banner prints the instant startup begins, then one
-line per subsystem is appended as it finishes loading (config files,
-session, provider, model catalog, prompt, AGENTS.md context, skills,
-agents, memory, tools, permissions, hooks, pierre, LSP, MCP). Slow steps
-(model fetch, MCP probe) get a ``…`` pending line first. Headless mode
-never shows it. The panel renderer is kept for snapshot-style rendering.
+The ASCII banner prints the instant startup begins. Subsystem steps
+(config, session, provider, prompt, AGENTS.md context, skills, agents,
+memory, tools, permissions, hooks, pierre, LSP) are collected quietly:
+a warning prints at once, in full, and :meth:`LoadingProgress.finish`
+closes with one ``ready`` line. The slow background steps (model fetch,
+MCP connect) report into the feed when they land. Headless mode never
+shows it. The panel renderer is kept for snapshot-style rendering.
 """
 
 from __future__ import annotations
 
 import logging
-import random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -52,19 +52,6 @@ _BANNER = """\
 ╚══════╝╚══════╝ ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝"""
 
 _BYLINE = "by Kalvad"
-
-#: Splash taglines — one rides along with the byline, picked at random.
-_SPLASHES = (
-    "now with 100% more purple",
-    "your keys, your models, your rules",
-    "handcrafted in the terminal",
-    "type fast, undo faster",
-    "Ctrl-C is always there for you",
-    "purple is a feature",
-    "runs on commits and caffeine",
-    "minds your scrollback",
-    "ships on a purple carpet",
-)
 
 
 def _gradient_stops(theme: Theme) -> tuple[str, ...]:
@@ -314,21 +301,18 @@ def build_load_report(
     return steps
 
 
-def _byline_text(theme: Theme, splash: str | None) -> Text:
-    """The ``by Kalvad`` link and the splash tagline on one line."""
-    if splash is None:
-        splash = random.choice(_SPLASHES)
+def _byline_text(theme: Theme) -> Text:
+    """The ``by Kalvad`` link."""
     line = Text()
     line.append("by ", style=theme.muted)
     line.append("Kalvad", style=f"bold {theme.accent} link https://kalvad.com")
-    line.append(f" — {splash}", style=f"italic {theme.permission}")
     return line
 
 
-def print_banner(console: Console, theme: Theme, *, splash: str | None = None) -> None:
-    """The ASCII-art banner + byline — printed immediately at startup."""
+def print_banner(console: Console, theme: Theme) -> None:
+    """The ASCII-art banner + byline, printed immediately at startup."""
     console.print(_gradient_text(_BANNER, _gradient_stops(theme)), justify="center")
-    console.print(_byline_text(theme, splash), justify="center")
+    console.print(_byline_text(theme), justify="center")
     console.print()
 
 
@@ -358,15 +342,15 @@ def print_step(console: Console, theme: Theme, step: LoadStep) -> None:
 
 
 class LoadingProgress:
-    """Progressive startup screen: banner first, then a line per subsystem
-    as it finishes loading. Informational only — nothing here may raise
-    into startup."""
+    """Startup screen: banner first, warnings as they happen, then one
+    ``ready`` line. Informational only: nothing here may raise into startup."""
 
     def __init__(self, console: Console, theme: Theme | None = None) -> None:
         from lecode.tui.themes import THEME
 
         self._console = console
         self._theme = theme or THEME
+        self._steps: list[LoadStep] = []
 
     def banner(self) -> None:
         """Print the ASCII art immediately."""
@@ -376,17 +360,23 @@ class LoadingProgress:
             logging.getLogger(__name__).debug("loading banner failed", exc_info=True)
 
     def step(self, step: LoadStep | None) -> None:
-        """Print one finished step (``None`` = nothing to report)."""
+        """Record one finished step; a warning prints at once (``None`` = nothing)."""
         if step is None:
             return
+        self._steps.append(step)
+        if step.status == WARN:
+            self._print(step)
+
+    def finish(self) -> None:
+        """Print the one ``ready`` line: session and tools."""
+        details = [s.detail.split("\n")[0] for s in self._steps if s.label in ("session", "tools")]
+        self._print(LoadStep("ready", " · ".join(details) or "lecode"))
+
+    def _print(self, step: LoadStep) -> None:
         try:
             print_step(self._console, self._theme, step)
         except Exception:
             logging.getLogger(__name__).debug("loading step failed", exc_info=True)
-
-    def pending(self, label: str, detail: str) -> None:
-        """Print a ``…`` line for a slow step that just started."""
-        self.step(LoadStep(label, detail, PENDING))
 
 
 def render_loading_screen(
