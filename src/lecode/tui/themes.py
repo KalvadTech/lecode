@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from rich.theme import Theme as RichTheme
+
 #: The nine semantic color slots every theme defines.
 COLOR_KEYS = (
     "accent",
@@ -43,6 +45,15 @@ class Theme:
 #: Picker-dropdown panel colors, part of the one fixed theme.
 PICKER_MENU_BG = "#1c162b"
 PICKER_MENU_SELECTED_BG = "#35264f"
+
+#: Rich style overrides for the TUI console. Rich's defaults draw Markdown
+#: code as cyan on black, which many terminals render as cyan on grey.
+RICH_THEME = RichTheme(
+    {
+        "markdown.code": f"bold #c4b5fd on {PICKER_MENU_BG}",
+        "markdown.code_block": f"#ece7f7 on {PICKER_MENU_BG}",
+    }
+)
 
 #: The one and only theme: Kalvad purple on dark.
 THEME = Theme(

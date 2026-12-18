@@ -164,7 +164,7 @@ from lecode.tui.statusline import (
     StatusState,
     render_statusline,
 )
-from lecode.tui.themes import PICKER_MENU_BG, PICKER_MENU_SELECTED_BG, THEME
+from lecode.tui.themes import PICKER_MENU_BG, PICKER_MENU_SELECTED_BG, RICH_THEME, THEME
 
 if TYPE_CHECKING:
     from lecode.agent.builder import Runtime
@@ -215,7 +215,7 @@ class TuiApp:
         #: flock on the session's .lock sidecar — held while attached.
         self._session_lock = session_lock
         self._theme = THEME
-        self._console = console or Console(no_color=config.ui.no_color)
+        self._console = console or Console(no_color=config.ui.no_color, theme=RICH_THEME)
         self._feed = Feed(self._console, self._theme, collapse_thinking=config.ui.collapse_thinking)
         #: In-layout live region for streamed answer text (see feed.py: partial
         #: lines printed through patch_stdout get eaten by app redraws, so the

@@ -1016,9 +1016,10 @@ def run_interactive(
         provider_step,
         session_step,
     )
+    from lecode.tui.themes import RICH_THEME
 
     # Banner first — before any slow work (setup wizard, network fetches).
-    console = Console(no_color=no_color)
+    console = Console(no_color=no_color, theme=RICH_THEME)
     progress = LoadingProgress(console)
     progress.banner()
 
