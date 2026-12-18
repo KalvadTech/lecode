@@ -509,6 +509,10 @@ class TuiApp:
         self._status.timed_output_tokens = 0
         self._status.model_elapsed_s = 0.0
         self._input_history.rebind(session)
+        if self._input_area is not None:
+            # Keep the typed text; a reset makes the buffer reload history.
+            buffer = self._input_area.buffer
+            buffer.reset(document=buffer.document)
         self._status.session_name = session.name
         self._status.agent = self._agent_name
         if self._worker_manager is not None:

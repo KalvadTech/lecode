@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 
@@ -38,7 +39,7 @@ def test_history_round_trip(session):
     history.store_string("first")
     history.store_string("second")
     reloaded = SessionHistory(store, s)
-    assert list(reloaded.load_history_strings()) == ["first", "second"]
+    assert list(reloaded.load_history_strings()) == ["second", "first"]
 
 
 def test_history_lives_in_the_session_file(session):
@@ -53,7 +54,7 @@ def test_history_cap_keeps_recent_in_memory(session):
     history = SessionHistory(store, s, cap=3)
     for i in range(5):
         history.store_string(f"entry-{i}")
-    assert list(history.load_history_strings()) == ["entry-2", "entry-3", "entry-4"]
+    assert list(history.load_history_strings()) == ["entry-4", "entry-3", "entry-2"]
 
 
 def test_history_dedupes_consecutive(session):
@@ -101,6 +102,39 @@ def test_rebind_switches_session(session):
     history.store_string("in-second")
     history.rebind(s)
     assert list(history.load_history_strings()) == ["in-first"]
+
+
+async def _up_arrow(buffer: Buffer, presses: int) -> list[str]:
+    """Texts shown by ``presses`` up-arrow presses, after history loads."""
+    buffer.load_history_if_not_yet_loaded()
+    await buffer._load_history_task
+    texts = []
+    for _ in range(presses):
+        buffer.history_backward()
+        texts.append(buffer.text)
+    return texts
+
+
+async def test_up_arrow_shows_newest_entry_first(session):
+    store, s = session
+    history = SessionHistory(store, s)
+    for text in ("first", "second", "third"):
+        history.store_string(text)
+    buffer = Buffer(history=SessionHistory(store, s))
+    assert await _up_arrow(buffer, 2) == ["third", "second"]
+
+
+async def test_up_arrow_after_rebind_shows_new_session(session):
+    store, s = session
+    history = SessionHistory(store, s)
+    history.store_string("old-session")
+    buffer = Buffer(history=history)
+    assert await _up_arrow(buffer, 1) == ["old-session"]
+    other = store.create("other", cwd="/tmp")
+    SessionHistory(store, other).store_string("new-session")
+    history.rebind(other)
+    buffer.reset()
+    assert await _up_arrow(buffer, 1) == ["new-session"]
 
 
 # -- KillRing ------------------------------------------------------------------

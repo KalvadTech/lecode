@@ -90,11 +90,16 @@ class SessionHistory(History):
         """Point at another session (``/new``, ``/resume`` mid-TUI)."""
         self._session = session
         self._load()
+        # History.load() caches what it read; drop it so this session's
+        # entries are read on the next load.
+        self._loaded = False
+        self._loaded_strings = []
 
     # -- prompt_toolkit History interface ------------------------------------
 
     def load_history_strings(self) -> Iterable[str]:
-        return list(self._strings)
+        # prompt_toolkit expects the most recent entry first.
+        return list(reversed(self._strings))
 
     def store_string(self, string: str) -> None:
         if not string.strip():
