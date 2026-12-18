@@ -25,7 +25,7 @@ from lecode.extras.proc import run_proc
 from lecode.tui.themes import Theme
 
 #: Braille spinner frames cycled while the agent is running.
-SPINNER_FRAMES = "⠋⠙⠹⠸⠼ⴚ⦧⦇⦏⦉"
+SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 #: Width of the context meter in blocks.
 METER_BLOCKS = 5

@@ -122,6 +122,10 @@ def test_format_cost():
     assert format_cost(1.234) == "$1.23"
 
 
+def test_spinner_frames_are_braille():
+    assert SPINNER_FRAMES == "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
 def test_spinner_frames_cycle(state, theme):
     for frame in (0, 3, 10, 13):
         state.spinner_frame = frame
