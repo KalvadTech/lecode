@@ -319,12 +319,6 @@ class TuiApp:
             self._worker_manager.notify = self._on_worker_notification
             self._worker_manager.progress = self._on_worker_progress
         self._hydrate_workers()
-        # Logbook suffix: the feed reads live context/cost from the statusline.
-        self._feed.metrics = lambda: (
-            self._status.context_used,
-            self._status.context_window,
-            self._status.cost_usd,
-        )
         # The meter uses the model's real window from the catalog when known.
         with contextlib.suppress(Exception):  # unknown model — keep configured default
             self._status.context_window = self.catalog.get(config.llm.model).context_window
@@ -1197,7 +1191,7 @@ class TuiApp:
         )
         toolbar = Window(
             content=FormattedTextControl(self._toolbar),
-            height=3,
+            height=2,
             dont_extend_height=True,
         )
         # Live region above the chatbox: the in-progress streamed answer.
@@ -2289,7 +2283,6 @@ class TuiApp:
             self._feed.user_message(describe_content(event.content))
             self._sync_queue_status()
         elif isinstance(event, LlmCall):
-            self._feed.llm_call(event.model, event.turn)
             self._activity("thinking")
         elif isinstance(event, LlmResponse):
             self._status.input_tokens += event.input_tokens

@@ -60,7 +60,7 @@ def test_layout_is_chatbox_above_statusline(tmp_path, monkeypatch):
     assert isinstance(children[1], ConditionalContainer)  # agent roster/detail panel
     assert children[2] is to_container(app._chatbox)  # Frame unwraps to its HSplit
     assert isinstance(children[3], ConditionalContainer)  # picker panel sizes to its rows
-    assert isinstance(children[4], Window) and children[4].height == 3
+    assert isinstance(children[4], Window) and children[4].height == 2
     assert app._live_buffer is not None
     assert pt_app.full_screen is False
 
@@ -751,7 +751,7 @@ async def test_submit_streams_answer(tmp_path, monkeypatch):
     await app._submit("hi")
     await app._turn_task
     rendered = out.getvalue()
-    assert rendered.startswith("> hi\n")
+    assert rendered.startswith("\n> hi\n")
     assert "Hello world" in rendered
     assert provider.requests[0]["messages"][-1] == {"role": "user", "content": "hi"}
 
@@ -1138,7 +1138,7 @@ async def test_selected_worker_context_and_incomplete_cost_survive_idle(tmp_path
         rendered = "".join(part[1] for part in to_formatted_text(app._toolbar()))
         assert "2.0k/200.0k" in rendered
         assert "anthropic/claude-sonnet-4" in rendered
-        assert "total cost: $0.3000" in rendered
+        assert "· $0.3000" in rendered
         inp.send_text("follow up\r")
         await wait_for(lambda: "sent to @explore" in out.getvalue())
         await app.worker_manager.wait(worker.id)
@@ -1147,7 +1147,7 @@ async def test_selected_worker_context_and_incomplete_cost_survive_idle(tmp_path
         assert app.status.context_window == main_window
         assert app.status.context_used == 100
         rendered = "".join(part[1] for part in to_formatted_text(app._toolbar()))
-        assert "total cost: $0.3000 incomplete" in rendered
+        assert "· $0.3000 incomplete" in rendered
         assert out.getvalue().count(f"worker {worker.id[:8]}") == 2
         inp.send_text("/quit\r")
         assert await task == 0

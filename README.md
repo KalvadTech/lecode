@@ -102,15 +102,15 @@ lecode                               # name the session, then ask for something
 ```
 
 ```text
-dir: lecode · commit: 974015a · branch: main · diff: ±1 +4 -4
-model: deepseek/deepseek-v4-flash · cost: $0.0062 · ctx: ▓▓░░░ 36.0k/200.0k 18%
-session: fix-auth · agent: build · in: 4.1k · out: 0.9k · ⠼
+⠼ thinking… · deepseek/deepseek-v4-flash · ctx ▓▓░░░ 36.0k/200.0k 18% · $0.0062
+lecode · main@974015a ±1 +4 -4 · session fix-auth · agent build · 41.3 tok/s
 ```
 
-One fixed statusline, every element labelled: directory · commit · branch ·
-diff / model · cost · context meter / session · agent · tokens · state
-(a reasoning-level override shows on the model line when `/thinking` is set).
-No configuration needed.
+One fixed two-line statusline: state · model · context meter · cost /
+directory · branch@commit diff · session · agent · speed (a reasoning-level
+override shows after the model when `/thinking` is set). On a narrow terminal,
+the less useful parts drop out first; state, context and cost always stay.
+The meter turns amber at 80% and red at 95%. No configuration needed.
 
 Useful things to type:
 
