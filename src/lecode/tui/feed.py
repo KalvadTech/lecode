@@ -178,26 +178,30 @@ class Feed:
         line.truncate(TOOL_CALL_MAX_LEN, overflow="ellipsis")
         self._console.print(line)
 
-    def tool_result(self, name: str, content: str, is_error: bool = False) -> None:
+    def tool_result(
+        self, name: str, content: str, is_error: bool = False, *, summary: str | None = None
+    ) -> None:
         """One attributed line: a result summary, or a head of the failure.
 
-        Success is a summary (first non-empty line, clipped, plus a count of
-        the hidden lines) — routine file contents never flood the transcript.
-        Failures stay prominent: the label plus up to ten raw lines.
+        Success is a summary (the tool's own ``summary`` when given, else the
+        first non-empty line, clipped, plus a count of the hidden lines), so
+        routine file contents never flood the transcript. Failures keep up to
+        ten raw lines: the ``✗ name`` label in the error color, the body muted.
         """
         if is_error:
             rows = content.splitlines()
             shown = rows[:TOOL_RESULT_HEAD_LINES]
             if len(rows) > TOOL_RESULT_HEAD_LINES:
                 shown.append(f"… ({len(rows) - TOOL_RESULT_HEAD_LINES} more lines)")
-            body = "\n".join(shown) or "(no output)"
-            self._console.print(self._line(f"✗ {name}\n{body}", self._theme.error))
+            line = self._line(f"✗ {name}", self._theme.error)
+            line.append("\n" + ("\n".join(shown) or "(no output)"), style=self._theme.muted)
+            self._console.print(line)
             return
         rows = [row for row in content.splitlines() if row.strip()]
         if not rows:
             summary = "(no output)"
         else:
-            summary = " ".join(rows[0].split())
+            summary = " ".join((summary or rows[0]).split())
             if len(summary) > TOOL_RESULT_SUMMARY_MAX_LEN:
                 summary = summary[: TOOL_RESULT_SUMMARY_MAX_LEN - 1] + "…"
             if len(rows) > 1:

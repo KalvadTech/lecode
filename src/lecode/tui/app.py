@@ -2281,7 +2281,13 @@ class TuiApp:
             self._activity(f"running {event.name}")
         elif isinstance(event, ToolResult):
             self._status.context_used += self._estimate(event.content)
-            self._feed.tool_result(event.name, event.content, event.is_error)
+            summary = event.metadata.get("summary") if event.metadata else None
+            self._feed.tool_result(
+                event.name,
+                event.content,
+                event.is_error,
+                summary=summary if isinstance(summary, str) else None,
+            )
             run_id = str(event.metadata.get("run_id") or "") if event.metadata else ""
             if run_id:
                 # A finished task tool run: pair its answer with the roster entry.

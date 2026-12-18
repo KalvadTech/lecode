@@ -220,6 +220,22 @@ def test_tool_result_single_line_summary(theme):
     assert "✔ bash · a (+2 lines)" in rendered
 
 
+def test_tool_result_uses_tool_summary(theme):
+    feed, out = make_feed(theme)
+    feed.tool_result(
+        "edit", "edited /abs/src/f.py (fuzzy engine)\n## Diagnostics\nE1", summary="src/f.py +3 -1"
+    )
+    assert "✔ edit · src/f.py +3 -1 (+2 lines)" in out.getvalue()
+
+
+def test_tool_result_error_body_is_muted(theme, monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    feed, out = make_feed(theme, force_terminal=True)
+    feed.tool_result("bash", "boom", is_error=True)
+    rendered = out.getvalue()
+    assert "\x1b[38;2;240;100;126m✗ bash\x1b[0m\n\x1b[38;2;138;128;163mboom" in rendered
+
+
 def test_tool_result_error_keeps_head(theme):
     feed, out = make_feed(theme)
     feed.tool_result("bash", "\n".join(f"e{i}" for i in range(15)), is_error=True)
