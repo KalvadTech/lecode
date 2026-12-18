@@ -18,6 +18,6 @@ def test_theme_palette_is_locked():
         "warning": "#e0a458",
         "success": "#6fd3a7",
         "thinking": "#6e6392",
-        "tool": "#c4b5fd",
+        "tool": "#8a80a3",
         "permission": "#e879f9",
     }

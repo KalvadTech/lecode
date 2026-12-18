@@ -54,6 +54,6 @@ THEME = Theme(
     warning="#e0a458",
     success="#6fd3a7",
     thinking="#6e6392",  # dim purple
-    tool="#c4b5fd",  # light violet
+    tool="#8a80a3",  # same as muted: tool lines recede behind answer text
     permission="#e879f9",  # fuchsia — stands out inside the purple family
 )
