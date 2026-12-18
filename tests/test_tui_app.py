@@ -808,7 +808,7 @@ async def test_reasoning_and_tool_events_render(tmp_path, monkeypatch):
     await app._submit("go")
     await app._turn_task
     rendered = out.getvalue()
-    assert "▸ thinking (1 tokens)" in rendered
+    assert "▸ thinking (~3 tokens)" in rendered
     assert "⚙ bash(" in rendered
     assert "all done" in rendered
 

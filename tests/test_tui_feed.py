@@ -161,7 +161,7 @@ def test_thinking_collapsed_one_liner(theme):
     feed.stream_token("answer")
     feed.stream_end()
     rendered = out.getvalue()
-    assert "▸ thinking (3 tokens)" in rendered
+    assert "▸ thinking (~3 tokens)" in rendered
     assert "hmm" not in rendered
     assert "answer" in rendered
 
@@ -182,7 +182,7 @@ def test_thinking_only_stream(theme):
     feed.stream_start()
     feed.stream_token("hmm", thinking=True)
     feed.stream_end()
-    assert "▸ thinking (1 tokens)" in out.getvalue()
+    assert "▸ thinking (~1 tokens)" in out.getvalue()
 
 
 def test_tool_call(theme):

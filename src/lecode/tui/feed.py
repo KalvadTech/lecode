@@ -36,7 +36,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from lecode.tui.model_table import build_model_table
-from lecode.tui.statusline import context_meter, format_cost, human_tokens
+from lecode.tui.statusline import context_meter, estimate_tokens, format_cost, human_tokens
 from lecode.tui.themes import Theme
 
 if TYPE_CHECKING:
@@ -142,12 +142,11 @@ class Feed:
         if not self._thinking_parts:
             return
         full = "".join(self._thinking_parts)
-        count = len(self._thinking_parts)
         self._thinking_parts = []
         if self._collapse_thinking:
             self._console.print(
                 Text(
-                    f"[{self._stamp()}] ▸ thinking ({count} tokens)",
+                    f"[{self._stamp()}] ▸ thinking (~{estimate_tokens(full)} tokens)",
                     style=self._theme.thinking,
                 )
             )
