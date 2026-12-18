@@ -144,3 +144,15 @@ def test_worker_tree_shows_cost_and_selected_context():
     assert "subtree: $0.0123 (incomplete)" in detail
     assert "ctx: 1.2k/200.0k" in detail
     assert "elapsed:" in detail
+
+
+def test_clip_cells_and_shared_glyphs():
+    from lecode.tui.display import clip_cells, status_glyph
+    from lecode.tui.themes import THEME
+
+    assert clip_cells("short", 10) == "short"
+    clipped = clip_cells("字" * 20, 11)
+    assert clipped == "字" * 5 + "…"
+    assert status_glyph("cancelled", THEME) == ("⊘", THEME.muted)
+    assert status_glyph("mystery", THEME) == ("●", THEME.accent)
+    assert status_glyph("mystery", THEME, default="done") == ("✔", THEME.success)

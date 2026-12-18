@@ -14,7 +14,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from rich.cells import cell_len, set_cell_size
+from lecode.tui.display import clip_cells
 
 if TYPE_CHECKING:
     from prompt_toolkit.formatted_text import StyleAndTextTuples
@@ -45,10 +45,7 @@ class PendingQuestion:
 
 
 def _clip(text: str) -> str:
-    """Cut ``text`` to ``_OPTION_MAX_LEN`` terminal cells, wide characters included."""
-    if cell_len(text) <= _OPTION_MAX_LEN:
-        return text
-    return set_cell_size(text, _OPTION_MAX_LEN - 1).rstrip() + "…"
+    return clip_cells(text, _OPTION_MAX_LEN)
 
 
 def question_heading(question: dict[str, Any]) -> str:

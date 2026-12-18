@@ -18,6 +18,7 @@ from rich.text import Text
 from lecode.agent.runner import Done, Error, ToolCall, ToolResult
 from lecode.extras.subagents import SubagentProgress
 from lecode.permission.patterns import target_of
+from lecode.tui.display import clip_cells, status_glyph
 from lecode.tui.statusline import format_cost, human_tokens
 from lecode.tui.themes import Theme
 
@@ -33,23 +34,9 @@ RESULT_PREVIEW_LINES = 3
 #: Height cap of the in-layout detail panel (rows).
 DETAIL_MAX_ROWS = 12
 
-_STATUS_GLYPHS = {
-    "running": ("●", "accent"),
-    "queued": ("○", "muted"),
-    "waiting": ("◌", "warning"),
-    "done": ("✔", "success"),
-    "ok": ("✔", "success"),
-    "error": ("✗", "error"),
-    "failed": ("✗", "error"),
-    "cancelled": ("—", "muted"),
-    "stopped": ("■", "muted"),
-    "interrupted": ("!", "warning"),
-}
-
 
 def _clip(text: str, width: int) -> str:
-    flat = " ".join(text.split())
-    return flat if len(flat) <= width else flat[: width - 1] + "…"
+    return clip_cells(" ".join(text.split()), width)
 
 
 def _target(name: str, args: str) -> str:
@@ -296,8 +283,7 @@ class AgentRoster:
 
 
 def _glyph(status: str, theme: Theme) -> tuple[str, str]:
-    glyph, slot = _STATUS_GLYPHS.get(status, _STATUS_GLYPHS["running"])
-    return glyph, getattr(theme, slot)
+    return status_glyph(status, theme)
 
 
 def roster_lines(roster: AgentRoster, theme: Theme, width: int) -> list[Text]:

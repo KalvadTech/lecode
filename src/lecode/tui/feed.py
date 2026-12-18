@@ -34,6 +34,7 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
 
+from lecode.tui.display import clip_cells, status_glyph
 from lecode.tui.model_table import build_model_table
 from lecode.tui.statusline import context_meter, estimate_tokens, format_cost, human_tokens
 from lecode.tui.themes import CODE_THEME, Theme
@@ -202,8 +203,7 @@ class Feed:
             summary = "(no output)"
         else:
             summary = " ".join((summary or rows[0]).split())
-            if len(summary) > TOOL_RESULT_SUMMARY_MAX_LEN:
-                summary = summary[: TOOL_RESULT_SUMMARY_MAX_LEN - 1] + "…"
+            summary = clip_cells(summary, TOOL_RESULT_SUMMARY_MAX_LEN)
             if len(rows) > 1:
                 summary += f" (+{len(rows) - 1} lines)"
         line = self._line("✔ ", self._theme.success)
@@ -244,15 +244,7 @@ class Feed:
 
     def agent_summary(self, run: AgentRun) -> None:
         """One attributed line for a finished child run (the roster keeps detail)."""
-        glyph, slot = {
-            "done": ("✔", "success"),
-            "ok": ("✔", "success"),
-            "error": ("✗", "error"),
-            "failed": ("✗", "error"),
-            "cancelled": ("—", "muted"),
-            "stopped": ("■", "muted"),
-            "interrupted": ("!", "warning"),
-        }.get(run.status, ("✔", "muted"))
+        glyph, color = status_glyph(run.status, self._theme, default="done")
         identity = f"{run.agent} · {run.description}"
         if run.worker:
             identity += f" · worker {run.run_id[:8]}"
@@ -261,12 +253,12 @@ class Feed:
             count = len(run.activity)
             parts.append(f"{count} tool call{'s' if count != 1 else ''}")
         if run.status == "error" and run.error:
-            parts.append(run.error.splitlines()[0][:80])
+            parts.append(clip_cells(run.error.splitlines()[0], 80))
         if run.worker:
             parts.append(
                 format_cost(run.cost_usd) + (" incomplete" if run.usage_incomplete else "")
             )
-        self._console.print(self._line(f"{glyph} " + " · ".join(parts), getattr(self._theme, slot)))
+        self._console.print(self._line(f"{glyph} " + " · ".join(parts), color))
 
     def review(self, model: str, feedback: str) -> None:
         """Pierre-mode feedback: a labelled block after the stats line."""
