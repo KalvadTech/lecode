@@ -20,8 +20,9 @@ import time
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import replace
+from io import StringIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from prompt_toolkit import Application
 from prompt_toolkit.buffer import Buffer
@@ -34,7 +35,7 @@ from prompt_toolkit.input.vt100 import Vt100Input
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import Layout
 from prompt_toolkit.layout.containers import ConditionalContainer, HSplit, Window
-from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.output import Output
 from prompt_toolkit.patch_stdout import patch_stdout
@@ -42,6 +43,7 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame, TextArea
 from rich.console import Console
+from rich.markdown import Markdown
 
 from lecode.agent.builder import refresh_system_prompt
 from lecode.agent.runner import (
@@ -164,7 +166,13 @@ from lecode.tui.statusline import (
     StatusState,
     render_statusline,
 )
-from lecode.tui.themes import PICKER_MENU_BG, PICKER_MENU_SELECTED_BG, RICH_THEME, THEME
+from lecode.tui.themes import (
+    CODE_THEME,
+    PICKER_MENU_BG,
+    PICKER_MENU_SELECTED_BG,
+    RICH_THEME,
+    THEME,
+)
 
 if TYPE_CHECKING:
     from lecode.agent.builder import Runtime
@@ -173,6 +181,9 @@ if TYPE_CHECKING:
 
 #: Max pending messages in each of the input and steer queues.
 QUEUE_LIMIT = 5
+
+#: Height cap of the live streamed-answer region (rows; the tail shows).
+LIVE_MAX_ROWS = 10
 
 #: Spinner/statusline refresh period while the app runs.
 SPINNER_INTERVAL_S = 0.1
@@ -221,7 +232,8 @@ class TuiApp:
         #: lines printed through patch_stdout get eaten by app redraws, so the
         #: stream renders inside the layout and is flushed whole at stream end).
         self._live_text = ""
-        self._live_buffer: Buffer | None = None
+        #: ``(text, width)`` -> rendered tail; a redraw re-renders only on change.
+        self._live_cache: tuple[tuple[str, int], ANSI] | None = None
         self._feed.stream_sink = self._live_write
         self._feed.stream_clear = self._live_clear
 
@@ -803,19 +815,34 @@ class TuiApp:
     def _live_write(self, text: str) -> None:
         """Feed stream sink: append one token to the in-layout live region."""
         self._live_text += text
-        if self._live_buffer is not None:
-            self._live_buffer.set_document(
-                Document(self._live_text, cursor_position=len(self._live_text)),
-                bypass_readonly=True,
-            )
         self._invalidate()
 
     def _live_clear(self) -> None:
         """Feed stream clear: hide the live region (text flushed to scrollback)."""
         self._live_text = ""
-        if self._live_buffer is not None:
-            self._live_buffer.set_document(Document("", 0), bypass_readonly=True)
+        self._live_cache = None
         self._invalidate()
+
+    def _live_render(self) -> ANSI:
+        """The streamed text so far as Markdown, same styles as the final
+        flush, cut to its last ``LIVE_MAX_ROWS`` lines (so no jump at the end).
+        """
+        key = (self._live_text, self._console.width)
+        if self._live_cache is not None and self._live_cache[0] == key:
+            return self._live_cache[1]
+        out = StringIO()
+        Console(
+            file=out,
+            width=self._console.width,
+            force_terminal=self._console.is_terminal,
+            color_system=cast(Any, self._console.color_system),
+            no_color=self._console.no_color,
+            theme=RICH_THEME,
+        ).print(Markdown(self._live_text, code_theme=CODE_THEME), end="")
+        rows = out.getvalue().rstrip("\n").split("\n")
+        rendered = ANSI("\n".join(rows[-LIVE_MAX_ROWS:]))
+        self._live_cache = (key, rendered)
+        return rendered
 
     def _spawn(self, coro: Any) -> None:
         """Track a fire-and-forget submit task, surfacing any exception."""
@@ -1201,16 +1228,14 @@ class TuiApp:
             height=2,
             dont_extend_height=True,
         )
-        # Live region above the chatbox: the in-progress streamed answer.
-        # Visible only while text is streaming; the window follows the buffer
-        # cursor, so it always shows the tail. Height grows with content up
-        # to a cap, keeping the app small when idle.
-        self._live_buffer = Buffer(read_only=True)
+        # Live region above the chatbox: the in-progress streamed answer,
+        # rendered as Markdown and cut to its tail. Visible only while text
+        # is streaming; height grows with content up to a cap.
         live_window = Window(
-            BufferControl(self._live_buffer, focusable=False),
-            wrap_lines=True,
+            FormattedTextControl(self._live_render),
+            wrap_lines=False,
             dont_extend_height=True,
-            height=Dimension(min=1, max=10),
+            height=Dimension(min=1, max=LIVE_MAX_ROWS),
         )
         live_area = ConditionalContainer(live_window, Condition(lambda: bool(self._live_text)))
         # Agent roster / detail panel: compact rows above the composer while

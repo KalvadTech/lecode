@@ -61,8 +61,29 @@ def test_layout_is_chatbox_above_statusline(tmp_path, monkeypatch):
     assert children[2] is to_container(app._chatbox)  # Frame unwraps to its HSplit
     assert isinstance(children[3], ConditionalContainer)  # picker panel sizes to its rows
     assert isinstance(children[4], Window) and children[4].height == 2
-    assert app._live_buffer is not None
     assert pt_app.full_screen is False
+
+
+def test_live_region_renders_markdown_tail(tmp_path, monkeypatch):
+    """Streamed text shows as Markdown (no raw ** or backticks), cut to the tail."""
+    from prompt_toolkit.formatted_text import to_formatted_text
+
+    from lecode.tui.app import LIVE_MAX_ROWS
+
+    app, _, _ = make_app(tmp_path, monkeypatch, [])
+
+    def shown() -> str:
+        return "".join(part[1] for part in to_formatted_text(app._live_render()))
+
+    app._live_write("some **bold** and `code`")
+    assert "some bold and code" in shown()
+    assert "**" not in shown() and "`" not in shown()
+    app._live_write("".join(f"\n\nline {i}" for i in range(30)))
+    rows = shown().split("\n")
+    assert len(rows) <= LIVE_MAX_ROWS
+    assert rows[-1].strip() == "line 29"
+    app._live_clear()
+    assert app._live_text == "" and app._live_cache is None
 
 
 def test_roster_panel_renders_as_prompt_toolkit_text(tmp_path, monkeypatch):
