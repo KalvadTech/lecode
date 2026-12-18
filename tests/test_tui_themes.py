@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from lecode.tui.themes import COLOR_KEYS, RICH_THEME, THEME
+from lecode.tui.themes import CODE_THEME, COLOR_KEYS, RICH_THEME, THEME
 
 
 def test_theme_is_kalvad():
@@ -36,3 +36,21 @@ def test_markdown_code_is_not_cyan_on_black():
     rendered = out.getvalue()
     assert "\x1b[1;38;2;196;181;253;48;2;28;22;43mls" in rendered
     assert str(RICH_THEME.styles["markdown.code_block"]) == "#ece7f7 on #1c162b"
+
+
+def test_markdown_styles_use_the_palette():
+    """No Markdown style falls back to Rich's cyan/magenta/blue defaults."""
+    palette = {c.lower() for c in (THEME.accent, THEME.text, THEME.muted, THEME.warning)}
+    palette |= {"#c4b5fd", "#1c162b"}
+    markdown = {k: v for k, v in RICH_THEME.styles.items() if k.startswith("markdown.")}
+    for name, style in markdown.items():
+        for color in (style.color, style.bgcolor):
+            if color is not None:
+                assert color.triplet is not None, name
+                assert color.triplet.hex in palette, (name, color.triplet.hex)
+
+
+def test_code_theme_is_a_known_pygments_style():
+    from pygments.styles import get_style_by_name
+
+    assert get_style_by_name(CODE_THEME).background_color.lower() == "#282a36"

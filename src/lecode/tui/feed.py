@@ -36,7 +36,7 @@ from rich.text import Text
 
 from lecode.tui.model_table import build_model_table
 from lecode.tui.statusline import context_meter, estimate_tokens, format_cost, human_tokens
-from lecode.tui.themes import Theme
+from lecode.tui.themes import CODE_THEME, Theme
 
 if TYPE_CHECKING:
     from lecode.providers.catalog import ModelInfo
@@ -92,7 +92,7 @@ class Feed:
 
     def assistant_text(self, markdown: str) -> None:
         """Render a completed assistant message as Markdown."""
-        self._console.print(Markdown(markdown))
+        self._console.print(Markdown(markdown, code_theme=CODE_THEME))
 
     def stream_start(self) -> None:
         """Begin a streaming assistant turn."""
@@ -126,7 +126,7 @@ class Feed:
         self._stream_parts = []
         if self.stream_sink is not None and self.stream_clear is not None and self._stream_printed:
             self.stream_clear()
-        self._console.print(Markdown(full))
+        self._console.print(Markdown(full, code_theme=CODE_THEME))
         self._stream_printed = False
 
     def stream_end(self) -> None:
