@@ -1458,7 +1458,7 @@ class TuiApp:
             if status.state == "connected":
                 self._feed.info(f"mcp {status.name}: connected · {status.tools} tools")
             elif status.state == "failed":
-                self._feed.info(f"mcp {status.name}: failed — {status.error or 'connect error'}")
+                self._feed.info(f"mcp {status.name}: failed · {status.error or 'connect error'}")
 
     def set_catalog(self, catalog: Any, *, origin: str, count: int) -> None:
         """Bind the live-fetched model catalog after the chat has opened.
@@ -1578,7 +1578,7 @@ class TuiApp:
                 self._feed.info(f"sent to @{worker.agent} ({worker.id[:8]})")
                 return
             if self.loop_running():
-                self._feed.info("a plan loop is running — /loop stop first")
+                self._feed.info("a plan loop is running · /loop stop first")
                 return
             mentions, cleaned = parse_mentions(text, self._runtime.agents)
             invocable = {a.name for a in self._runtime.agents.subagents()}
@@ -2087,7 +2087,7 @@ class TuiApp:
                 elapsed_s=result.elapsed_s,
             )
             if result.stop_reason == "context_overflow":
-                self._feed.error("context full even after compaction — /compact or /new")
+                self._feed.error("context full even after compaction · /compact or /new")
         if self._pending_review is not None:
             self._feed.review(self._pending_review.model, self._pending_review.feedback)
             self._pending_review = None
@@ -2189,7 +2189,7 @@ class TuiApp:
                 self._feed.info(f"loop done: plan complete after {result.iterations} iteration(s)")
             elif result.stop_reason == "max_iterations":
                 self._feed.info(
-                    f"loop stopped: max iterations ({result.iterations}) — "
+                    f"loop stopped: max iterations ({result.iterations}) · "
                     f"remaining: {', '.join(result.remaining)}"
                 )
             else:
@@ -2333,7 +2333,7 @@ class TuiApp:
         elif isinstance(event, CompactionStarted):
             self._feed.info(
                 f"context near the window ({event.context_tokens}/{event.threshold} tokens) "
-                "— compacting…"
+                "· compacting…"
             )
         elif isinstance(event, CompactionFinished):
             self._feed.info(f"compacted into a {event.summary_chars}-char summary")

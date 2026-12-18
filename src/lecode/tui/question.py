@@ -84,7 +84,7 @@ def question_rows(
         marker = ("[x] " if i in selected else "[ ] ") if multi else ""
         text = marker + _clip(str(option["label"]))
         if option.get("description"):
-            text += f" — {_clip(str(option['description']))}"
+            text += f" · {_clip(str(option['description']))}"
         rows.extend([(style, "> " if i == highlight else "  "), (style, text)])
     custom = len(question["options"])
     style = _SELECTED_STYLE if custom == highlight else _ROW_STYLE

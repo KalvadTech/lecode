@@ -102,7 +102,7 @@ def test_memory_report_uses_runtime_project_root(env):
 
 def test_session_step_new_and_resumed(env):
     steps, session, _store, runtime, loaded, spec = _make(env, name="fresh")
-    assert steps[0].detail == "fresh — new session"
+    assert steps[0].detail == "fresh · new session"
     # resumed shows the message count
     store2 = SessionStore()
     session2 = store2.open(session.meta.id)
@@ -247,7 +247,7 @@ def test_mcp_step_live_statuses(env):
     assert mcp.status == WARN  # one server failed
     assert "web: connected · 3 tools" in mcp.detail
     assert "docs: connected · 2 tools" in mcp.detail
-    assert "mine: failed — TimeoutError: connect" in mcp.detail
+    assert "mine: failed · TimeoutError: connect" in mcp.detail
     assert "off: disabled" in mcp.detail
 
 

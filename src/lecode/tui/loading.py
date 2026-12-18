@@ -121,8 +121,8 @@ def session_step(session: Session, store: SessionStore, *, resumed: bool) -> Loa
         from lecode.session.stats import session_stats
 
         stats = session_stats(store, session)
-        return LoadStep("session", f"{session.meta.name} — resumed, {stats.message_count} messages")
-    return LoadStep("session", f"{session.meta.name} — new session")
+        return LoadStep("session", f"{session.meta.name} · resumed, {stats.message_count} messages")
+    return LoadStep("session", f"{session.meta.name} · new session")
 
 
 def config_step(loaded: LoadedConfig, cwd: Path) -> LoadStep:
@@ -133,7 +133,7 @@ def config_step(loaded: LoadedConfig, cwd: Path) -> LoadStep:
         detail = "defaults (no config file)"
     status = WARN if loaded.warnings else OK
     if loaded.warnings:
-        detail += f" — {len(loaded.warnings)} warning(s)"
+        detail += f" · {len(loaded.warnings)} warning(s)"
     return LoadStep("config", detail, status)
 
 
@@ -166,7 +166,7 @@ def mcp_step(config: Config, mcp_servers: list[ServerStatus] | None = None) -> L
             if s.state == "connected":
                 lines.append(f"{s.name}: connected · {s.tools} tools")
             elif s.state == "failed":
-                lines.append(f"{s.name}: failed — {s.error or 'connect error'}")
+                lines.append(f"{s.name}: failed · {s.error or 'connect error'}")
             elif s.state == "auth_required":
                 lines.append(s.auth_hint)
             else:
@@ -397,7 +397,7 @@ def render_loading_screen(
         body.append_text(format_step(step, theme, width))
     panel = Panel(
         body,
-        title=f"[{theme.accent}]lecode[/{theme.accent}] — {session_name}",
+        title=f"[{theme.accent}]lecode[/{theme.accent}] · {session_name}",
         subtitle=f"[{theme.muted}]{cwd}[/{theme.muted}]",
         border_style=theme.muted,
         padding=(0, 1),
