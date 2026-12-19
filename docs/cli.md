@@ -122,7 +122,8 @@ while it is open (and the reverse).
 
 Supported: `session/new`, `session/load` (replays the history),
 `session/list`, `session/prompt`, `session/cancel`, `session/close`, and
-`session/set_mode` with the modes `yolo` and `readonly`. Text, reasoning, tool
+`session/set_mode` with the modes `yolo` and `readonly` (only `readonly` when
+started with `--safe` or a read-only config). Text, reasoning, tool
 calls (with diffs for `edit` and `write`), and `todo_write` plans stream as
 session updates. Permission `ask` rules become `session/request_permission`;
 "approve for this session" grants the call's target as the TUI's `a` key does.

@@ -351,3 +351,18 @@ def test_question_answer_skip_and_unknown() -> None:
     assert mapping.question_answer(question, "skip") == {"question": "Q", "dismissed": True}
     assert mapping.question_answer(question, "opt_9") == {"question": "Q", "dismissed": True}
     assert mapping.question_answer(question, None) == {"question": "Q", "dismissed": True}
+
+
+async def test_readonly_start_cannot_be_widened(env: Path) -> None:
+    agent = LecodeAcpAgent(
+        Config(),
+        provider_factory=lambda _: FakeProvider([]),
+        mode="readonly",
+        attach_mcp=False,
+    )
+    async with _connect(agent, RecordingClient()) as conn:
+        session = await conn.new_session(cwd=str(env))
+        assert session.modes is not None
+        assert [m.id for m in session.modes.available_modes] == ["readonly"]
+        with pytest.raises(RequestError):
+            await conn.set_session_mode(session_id=session.session_id, mode_id="yolo")

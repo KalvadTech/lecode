@@ -211,8 +211,8 @@ class LecodeAcpAgent:
     ) -> SetSessionModeResponse:
         live = self._live(session_id)
         mode = _MODE_IDS.get(mode_id)
-        if mode is None:
-            raise RequestError.invalid_params({"message": f"unknown mode: {mode_id}"})
+        if mode is None or mode not in self._allowed_modes():
+            raise RequestError.invalid_params({"message": f"mode not available: {mode_id}"})
         live.mode = mode
         self._apply_mode(live)
         return SetSessionModeResponse()
@@ -266,8 +266,15 @@ class LecodeAcpAgent:
             raise RequestError.invalid_params({"message": f"session not open: {session_id}"})
         return live
 
+    def _allowed_modes(self) -> set[str]:
+        # A read-only start (--safe or config) is the operator's ceiling: clients cannot widen it.
+        return {"readonly"} if self._mode == "readonly" else set(_MODE_IDS)
+
     def _modes(self, live: _LiveSession) -> SessionModeState:
-        return SessionModeState(current_mode_id=live.mode, available_modes=MODES)
+        allowed = self._allowed_modes()
+        return SessionModeState(
+            current_mode_id=live.mode, available_modes=[m for m in MODES if m.id in allowed]
+        )
 
     async def _load_catalog(self) -> Catalog:
         if self._catalog is None:
