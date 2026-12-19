@@ -106,3 +106,28 @@ include `startup_error`, `error`, `interrupted`, `blocked`, and the runner or
 loop's existing reasons (`done`, `empty`, `max_turns`, `context_overflow`,
 `max_iterations`, `cost_limit`, `timeout`). Help, version, and argument-parsing errors use normal CLI
 output; JSON is unavailable for interactive, setup, and hooks-test modes.
+
+## `--acp`
+
+`lecode --acp` serves the [Agent Client Protocol](https://agentclientprotocol.com)
+on stdio, so editors and web managers (Zed, Codeg, AgentPane, ...) can drive
+lecode the same way they drive Claude Code or Codex. It accepts the model,
+provider, `--safe`, and `--allowed-tools` flags; it cannot be combined with
+`--prompt`, `--loop`, or `--chain`.
+
+Each ACP session is a normal lecode session in the same store, with the same
+config, permissions, hooks, and MCP servers. Several sessions can run at once.
+A session driven over ACP holds its lock, so `lecode -r` cannot attach to it
+while it is open (and the reverse).
+
+Supported: `session/new`, `session/load` (replays the history),
+`session/list`, `session/prompt`, `session/cancel`, `session/close`, and
+`session/set_mode` with the modes `yolo` and `readonly`. Text, reasoning, tool
+calls (with diffs for `edit` and `write`), and `todo_write` plans stream as
+session updates. Permission `ask` rules become `session/request_permission`;
+"approve for this session" grants the call's target as the TUI's `a` key does.
+`ask_user` questions are asked one by one through the same request, with a
+"Skip" option.
+
+Not supported yet: client-provided MCP servers, client file system and
+terminal methods, image prompts, slash commands, and model switching.

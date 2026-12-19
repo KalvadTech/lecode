@@ -979,6 +979,63 @@ def _report_remaining_steps(progress: Any, **report: Any) -> None:
         logging.getLogger(__name__).debug("loading steps failed", exc_info=True)
 
 
+def run_acp(
+    *,
+    model: str | None = None,
+    thinking: ThinkingLevel | None = None,
+    headers: dict[str, str] | None = None,
+    provider: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    auth_policy: AuthPolicy | None = None,
+    tls_verify: bool = True,
+    read_only: bool = False,
+    allowed_tools: str | None = None,
+) -> int:
+    """Serve the Agent Client Protocol on stdio until the client disconnects."""
+    from lecode.acp.agent import LecodeAcpAgent, serve
+
+    with redirect_stdout(sys.stderr):
+        config = load_config().config
+        _apply_cli_overrides(
+            config,
+            model=model,
+            thinking=thinking,
+            headers=headers,
+            provider=provider,
+            base_url=base_url,
+            auth_policy=auth_policy,
+            tls_verify=tls_verify,
+            max_turns=None,
+        )
+        try:
+            resolve_api_key(resolve_provider(config).name, config, cli_key=api_key)
+        except (AuthError, ValueError) as e:
+            typer.echo(f"error: {e}", err=True)
+            return EXIT_STARTUP
+        _init_telemetry(config)
+
+    async def catalog(cfg: Config) -> Catalog:
+        client = build_provider(cfg, api_key=api_key)
+        try:
+            return (await load_catalog(client)).catalog
+        finally:
+            await _aclose(client)
+
+    agent = LecodeAcpAgent(
+        config,
+        provider_factory=lambda cfg: build_provider(cfg, api_key=api_key),
+        catalog_loader=catalog,
+        mode="readonly" if read_only else None,
+        allowed_tools=_tool_filter(allowed_tools),
+    )
+    try:
+        asyncio.run(serve(agent))
+    finally:
+        shutdown_telemetry()
+    return EXIT_OK
+
+
 def run_interactive(
     *,
     model: str | None = None,
@@ -1340,6 +1397,10 @@ def callback(
         str | None,
         typer.Option("--chain", help="Run a brainstorm→plan→code→review chain on TOPIC."),
     ] = None,
+    acp: Annotated[
+        bool,
+        typer.Option("--acp", help="Serve the Agent Client Protocol (ACP) on stdio."),
+    ] = False,
 ) -> None:
     """lecode — minimalist terminal AI coding agent."""
     headers = _parse_headers(header)
@@ -1362,8 +1423,8 @@ def callback(
             if hooks_test:
                 raise typer.Exit(run_hooks_test())
             check_dependencies()
-            if sum(x is not None for x in (prompt, loop, chain)) > 1:
-                _startup_error("--prompt, --loop and --chain are mutually exclusive")
+            if sum(x is not None for x in (prompt, loop, chain)) + acp > 1:
+                _startup_error("--prompt, --loop, --chain and --acp are mutually exclusive")
             common: dict[str, Any] = {
                 "model": model,
                 "thinking": thinking,
@@ -1376,6 +1437,8 @@ def callback(
                 "read_only": read_only,
                 "allowed_tools": allowed_tools,
             }
+            if acp:
+                raise typer.Exit(run_acp(**common))
             if loop is not None:
                 raise typer.Exit(
                     run_loop_mode(
