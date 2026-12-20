@@ -61,6 +61,7 @@ _KINDS: dict[str, ToolKind] = {
 
 _PATH_TOOLS = frozenset({"read", "write", "edit", "list_dir"})
 _TITLE_MAX = 120
+_OLD_TEXT_MAX = 256 * 1024
 
 APPROVE_ONCE = "approve_once"
 APPROVE_ALWAYS = "approve_always"
@@ -112,13 +113,32 @@ def tool_locations(name: str, args: Mapping[str, Any], cwd: Path) -> list[ToolCa
     return [ToolCallLocation(path=_absolute(path, cwd))]
 
 
-def tool_diff(name: str, args: Mapping[str, Any], cwd: Path) -> list[Any] | None:
-    """A diff block for file writes, so clients can render the change inline."""
+def _current_text(path: Path) -> str | None:
+    try:
+        if path.stat().st_size > _OLD_TEXT_MAX:
+            return None
+        return path.read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        return None
+
+
+def tool_diff(
+    name: str, args: Mapping[str, Any], cwd: Path, *, read_current: bool = True
+) -> list[Any] | None:
+    """A diff block for file writes, so clients can render the change inline.
+
+    ``read_current`` puts the present text of a file under ``cwd`` in a ``write``
+    diff; only valid before the write runs, so history replay turns it off.
+    """
     path = args.get("path")
     if not isinstance(path, str) or not path:
         return None
     if name == "write" and isinstance(args.get("content"), str):
-        return [FileEditToolCallContent(path=_absolute(path, cwd), new_text=args["content"])]
+        target = _absolute(path, cwd)
+        # Read before permission checks run: stay inside the project.
+        inside = Path(target).is_relative_to(cwd.resolve())
+        old = _current_text(Path(target)) if read_current and inside else None
+        return [FileEditToolCallContent(path=target, old_text=old, new_text=args["content"])]
     old, new = args.get("old_string"), args.get("new_string")
     if name == "edit" and isinstance(old, str) and isinstance(new, str):
         return [FileEditToolCallContent(path=_absolute(path, cwd), old_text=old, new_text=new)]
@@ -129,7 +149,9 @@ def _text(text: str) -> TextContentBlock:
     return TextContentBlock(type="text", text=text)
 
 
-def tool_call_start(event: ToolCall, cwd: Path, *, status: Any = "in_progress") -> ToolCallStart:
+def tool_call_start(
+    event: ToolCall, cwd: Path, *, status: Any = "in_progress", replay: bool = False
+) -> ToolCallStart:
     args = parse_arguments(event.arguments)
     return ToolCallStart(
         session_update="tool_call",
@@ -139,7 +161,7 @@ def tool_call_start(event: ToolCall, cwd: Path, *, status: Any = "in_progress") 
         status=status,
         raw_input=args,
         locations=tool_locations(event.name, args, cwd),
-        content=tool_diff(event.name, args, cwd),
+        content=tool_diff(event.name, args, cwd, read_current=not replay),
     )
 
 
@@ -250,7 +272,7 @@ def replay_updates(history: Sequence[Mapping[str, Any]], cwd: Path) -> list[Any]
                     name=str(function.get("name", "")),
                     arguments=str(function.get("arguments", "")),
                 )
-                updates.append(tool_call_start(event, cwd, status="completed"))
+                updates.append(tool_call_start(event, cwd, status="completed", replay=True))
         elif role == "tool" and isinstance(content, str):
             updates.append(
                 tool_call_done(

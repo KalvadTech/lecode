@@ -347,6 +347,21 @@ def test_edit_diff_and_title(tmp_path: Path) -> None:
     assert mapping.tool_kind("unknown") == "other"
 
 
+def test_write_diff_carries_current_text(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("old\n")
+    args = {"path": "a.txt", "content": "new\n"}
+    [diff] = mapping.tool_diff("write", args, tmp_path) or []
+    assert (diff.old_text, diff.new_text) == ("old\n", "new\n")
+    [diff] = mapping.tool_diff("write", args, tmp_path, read_current=False) or []
+    assert diff.old_text is None
+    [diff] = mapping.tool_diff("write", {"path": "b.txt", "content": "x"}, tmp_path) or []
+    assert diff.old_text is None
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
+    outside.write_text("secret")
+    [diff] = mapping.tool_diff("write", {"path": str(outside), "content": "x"}, tmp_path) or []
+    assert diff.old_text is None
+
+
 def test_approval_decisions() -> None:
     args = {"command": "git push origin"}
     assert mapping.approval_decision(mapping.APPROVE_ONCE, "bash", args) == AllowOnce()
