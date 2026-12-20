@@ -105,10 +105,3 @@ class FakeTui:
 
     def attach_worktree(self, manager, info, original_cwd) -> None:
         self.worktree = info
-
-
-def _name_prompt(value):
-    async def _prompt(store, **kwargs):
-        return value
-
-    return _prompt

@@ -5,8 +5,9 @@ mode (``-p/--prompt``: auto-approved tools, auto-named session, final
 response on stdout, token/cost summary on stderr, exit codes 0 done /
 1 error / 2 startup / 3 max turns / 4-9 provider failures / 10 context overflow /
 11 cost / 12 timeout), and the interactive TUI (default when
-no ``-p`` is given): session-name prompt → session on disk → chat, with
-``-r/--resume`` and ``-c/--continue`` reopening existing sessions.
+no ``-p`` is given): session on disk immediately (timestamp-named, AI-titled
+from the first message, or ``--name``), then chat, with ``-r/--resume`` and
+``-c/--continue`` reopening existing sessions.
 """
 
 from __future__ import annotations
@@ -73,7 +74,7 @@ from lecode.providers.catalog import Catalog
 from lecode.providers.live import LoadedCatalog, load_catalog
 from lecode.providers.openai_compat import ChatClient
 from lecode.providers.types import ChatMessage
-from lecode.session.naming import auto_name
+from lecode.session.naming import auto_name, unique_name, validate_name
 from lecode.session.stats import session_stats
 from lecode.session.storage import (
     AmbiguousSessionError,
@@ -943,10 +944,9 @@ def _open_interactive_session(
     config: Config,
     resume: str | None,
     continue_last: bool,
+    name: str | None,
 ) -> Session | int:
-    """Pick, resume, or name-and-create the session; an exit code to stop early."""
-    from lecode.tui.name_prompt import prompt_session_name
-
+    """Pick, resume, or create the session; an exit code to stop early."""
     if resume == _PICK_MARKER:
         # Bare -r: list this folder's sessions and let the user pick one.
         from lecode.tui.name_prompt import pick_session
@@ -962,13 +962,9 @@ def _open_interactive_session(
             typer.echo(f"error: {e}", err=True)
             return EXIT_STARTUP
         return store.open(meta.id)
-    try:
-        name = asyncio.run(prompt_session_name(store))
-    except KeyboardInterrupt:
-        return EXIT_OK
-    if name is None:
-        return EXIT_OK
-    return store.create(name, cwd, model=config.llm.model)
+    if name is not None:
+        return store.create(unique_name(name, store), cwd, model=config.llm.model)
+    return store.create(auto_name(store), cwd, model=config.llm.model, auto_title=True)
 
 
 def _report_remaining_steps(progress: Any, **report: Any) -> None:
@@ -1060,15 +1056,16 @@ def run_interactive(
     continue_last: bool = False,
     no_color: bool = False,
     worktree: str | None = None,
+    name: str | None = None,
 ) -> int:
     """Interactive TUI path: banner → progressive load report → chat.
 
     Startup order (locked): dependency check (done by the caller) → ASCII
     banner (printed immediately) → first-run setup offer (no config + tty)
-    → config load → session-name prompt. Ctrl-C/Ctrl-D at the prompt exits
-    0 before any session file is created. Each subsystem prints its loading
-    line as it finishes. ``-r/--resume <ref>`` / ``-c/--continue`` reopen an
-    existing session and keep its name (no prompt).
+    → config load → session on disk. ``--name`` names the session up front;
+    without it the session starts under a timestamp name and the TUI titles
+    it from the first message. ``-r/--resume <ref>`` / ``-c/--continue``
+    reopen an existing session and keep its name.
     """
     from rich.console import Console
 
@@ -1130,7 +1127,7 @@ def run_interactive(
         cwd = wt_info.path
         typer.echo(f"worktree: {wt_info.path} (branch {wt_info.branch})")
     store = SessionStore()
-    session = _open_interactive_session(store, cwd, config, resume, continue_last)
+    session = _open_interactive_session(store, cwd, config, resume, continue_last, name)
     if isinstance(session, int):
         return session
 
@@ -1416,6 +1413,14 @@ def callback(
         bool,
         typer.Option("--acp", help="Serve the Agent Client Protocol (ACP) on stdio."),
     ] = False,
+    name: Annotated[
+        str | None,
+        typer.Option(
+            "--name",
+            help="Name the session up front (interactive mode). "
+            "Without it the session is titled from your first message.",
+        ),
+    ] = None,
 ) -> None:
     """lecode — minimalist terminal AI coding agent."""
     if no_project_config:
@@ -1446,6 +1451,21 @@ def callback(
             check_dependencies()
             if sum(x is not None for x in (prompt, loop, chain)) + acp > 1:
                 _startup_error("--prompt, --loop, --chain and --acp are mutually exclusive")
+            if name is not None:
+                if (error := validate_name(name)) is not None:
+                    _startup_error(f"invalid session name: {error}")
+                if (
+                    prompt is not None
+                    or loop is not None
+                    or chain is not None
+                    or acp
+                    or resume is not None
+                    or continue_last
+                ):
+                    _startup_error(
+                        "--name cannot be combined with --prompt, --loop, --chain, --acp, "
+                        "--resume or --continue"
+                    )
             common: dict[str, Any] = {
                 "model": model,
                 "thinking": thinking,
@@ -1487,6 +1507,7 @@ def callback(
                         continue_last=continue_last,
                         no_color=no_color,
                         worktree=worktree,
+                        name=name,
                     )
                 )
             if prompt == _STDIN_MARKER:

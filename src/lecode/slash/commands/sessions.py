@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from lecode.session.compaction import COMPACT_KEEP_TAIL, compact_session
 from lecode.session.handoff import handoff as handoff_session
-from lecode.session.naming import unique_name, validate_name
+from lecode.session.naming import auto_name, unique_name, validate_name
 from lecode.session.stats import session_stats
 from lecode.session.storage import AmbiguousSessionError, SessionInUseError, SessionNotFoundError
 from lecode.slash.commands._common import _ask_name, _busy, _clip, _text_of
@@ -35,11 +35,13 @@ async def cmd_new(app: TuiApp, args: list[str]) -> None:
             app.feed.error(error)
             return
         name = unique_name(wanted, app.store)
+        auto_title = False
     else:
-        name = await _ask_name(app)
-        if name is None:
-            return
-    session = app.store.create(name, app.runtime.ctx.cwd, model=app.config.llm.model)
+        name = auto_name(app.store)
+        auto_title = True
+    session = app.store.create(
+        name, app.runtime.ctx.cwd, model=app.config.llm.model, auto_title=auto_title
+    )
     if app.switch_session(session):
         app.feed.info(f"new session: {session.name}")
 
@@ -212,9 +214,9 @@ async def cmd_rename(app: TuiApp, args: list[str]) -> None:
     if wanted.strip() == app.session.name:
         app.feed.info(f"already named: {app.session.name}")
         return
+    app.session.auto_title = False
     name = unique_name(wanted, app.store)
-    app.store.append_event(app.session, "rename", {"name": name})
-    app.session.meta.name = name
+    app.store.rename(app.session, name)
     app.status.session_name = name
     app.refresh()
     app.feed.info(f"renamed to: {name}")

@@ -162,6 +162,17 @@ def _next_seq(records: list[Record]) -> int:
     )
 
 
+def _latest_rename_name(records: list[Record]) -> str | None:
+    for record in reversed(records):
+        if (
+            isinstance(record, EventRecord)
+            and record.kind == "rename"
+            and (name := record.data.get("name"))
+        ):
+            return str(name)
+    return None
+
+
 @dataclass
 class Session:
     """Handle for an open session file."""
@@ -169,6 +180,8 @@ class Session:
     meta: MetaRecord
     path: Path
     next_seq: int = 1
+    #: Transient: this process may title an auto-named session from its first message.
+    auto_title: bool = False
 
     @property
     def id(self) -> str:
@@ -253,6 +266,8 @@ class SessionStore:
         cwd: str | Path,
         model: str | None = None,
         agent: str = "build",
+        *,
+        auto_title: bool = False,
     ) -> Session:
         """Create a new session file with its meta line."""
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
@@ -266,7 +281,7 @@ class SessionStore:
         )
         path = self.sessions_dir / f"{meta.id}.jsonl"
         path.write_text(meta.model_dump_json() + "\n", encoding="utf-8")
-        return Session(meta=meta, path=path, next_seq=1)
+        return Session(meta=meta, path=path, next_seq=1, auto_title=auto_title)
 
     def open(self, session_id: str) -> Session:
         """Open an existing session by id; the latest rename event wins."""
@@ -440,6 +455,12 @@ class SessionStore:
         self._append(session, record, durable=durable)
         return record
 
+    def rename(self, session: Session, name: str) -> EventRecord:
+        """Append a rename event and update the live handle's name."""
+        record = self.append_event(session, "rename", {"name": name})
+        session.meta.name = name
+        return record
+
     def append_tombstone(self, session: Session, up_to_seq: int) -> TombstoneRecord:
         record = TombstoneRecord(seq=session.next_seq, ts=_now(), up_to_seq=up_to_seq)
         self._append(session, record)
@@ -586,7 +607,7 @@ class SessionStore:
         return self._read_records_at(session.path)
 
     def list_sessions(self, cwd: Path | str | None = None) -> list[MetaRecord]:
-        """All sessions' meta records, most recent first.
+        """All sessions' meta records, most recent first, with renames applied.
 
         ``cwd`` scopes the listing to sessions created in that folder —
         resume never crosses directories.
@@ -595,16 +616,13 @@ class SessionStore:
             return []
         metas: list[MetaRecord] = []
         for path in self.sessions_dir.glob("*.jsonl"):
-            with path.open(encoding="utf-8") as f:
-                for line in f:
-                    record = parse_record(line)
-                    if isinstance(record, MetaRecord):
-                        metas.append(record)
-                        break
-                    if record is None:
-                        self.corrupt_lines += 1
-                        continue
-                    break  # first valid record is not meta: skip file
+            records = self._read_records_at(path)
+            if not records or not isinstance(records[0], MetaRecord):
+                continue
+            meta = records[0]
+            if (renamed := _latest_rename_name(records)) is not None:
+                meta = meta.model_copy(update={"name": renamed})
+            metas.append(meta)
         if cwd is not None:
             wanted = str(cwd)
             metas = [m for m in metas if m.cwd == wanted]

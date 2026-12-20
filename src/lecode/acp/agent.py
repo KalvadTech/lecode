@@ -135,6 +135,7 @@ class LecodeAcpAgent:
         self._provider_factory = provider_factory
         self._catalog_loader = catalog_loader
         self._mode: PermissionMode = mode or config.permissions.mode
+        self._read_only = mode == "readonly"
         self._allowed_tools = allowed_tools
         self._attach_mcp = attach_mcp
         self._catalog: Catalog | None = None
@@ -328,7 +329,7 @@ class LecodeAcpAgent:
                 cwd,
                 session=session,
                 store=store,
-                mode=self._mode,
+                read_only=self._read_only,
                 allowed_tools=self._allowed_tools,
                 agent_name=session.meta.agent or "build",
                 catalog=catalog,
@@ -379,7 +380,11 @@ class LecodeAcpAgent:
     def _apply_mode(self, live: _LiveSession) -> None:
         ctx = live.runtime.ctx
         checker = PermissionChecker(
-            self._config, session_perms=ctx.session_perms, mode=live.mode, cwd=live.cwd
+            self._config,
+            session_perms=ctx.session_perms,
+            mode=live.mode,
+            cwd=live.cwd,
+            read_only=self._read_only,
         )
         agent = live.runtime.agents.get(live.runtime.agent_name or "build")
         if agent is not None and agent.overlay is not None:

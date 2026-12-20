@@ -112,7 +112,9 @@ from lecode.permission import (
 from lecode.providers.openai_compat import ProviderError
 from lecode.providers.types import ChatMessage, ContentPart
 from lecode.session.model import MessageRecord
+from lecode.session.naming import unique_name
 from lecode.session.stats import session_stats
+from lecode.session.title import generate_title
 from lecode.slash.catalog import BUILTIN_COMMANDS
 from lecode.slash.handlers import build_registry
 from lecode.slash.registry import (
@@ -341,6 +343,8 @@ class TuiApp:
             self._status.context_window = self.catalog.get(config.llm.model).context_window
 
         self._turn_task: asyncio.Task[None] | None = None
+        #: Background title request for an auto-named session.
+        self._title_task: asyncio.Task[None] | None = None
         #: Pierre feedback stashed from the event stream; rendered after the
         #: stats line at the end of the turn.
         self._pending_review: Review | None = None
@@ -502,6 +506,10 @@ class TuiApp:
         if old_lock is not None:
             old_lock.release()
         old_session = self._session
+        old_session.auto_title = False
+        if self._title_task is not None:
+            self._title_task.cancel()
+            self._title_task = None
         self._session = session
         self._runner.session = session
         self._runtime.ctx.session = session
@@ -1440,6 +1448,10 @@ class TuiApp:
                 self.cancel_turn()
                 if self._turn_task is not None:
                     await asyncio.gather(self._turn_task, return_exceptions=True)
+                if self._title_task is not None:
+                    self._title_task.cancel()
+                    await asyncio.gather(self._title_task, return_exceptions=True)
+                    self._title_task = None
                 if self._mcp_task is not None:
                     await asyncio.gather(self._mcp_task, return_exceptions=True)
                     self._mcp_task = None
@@ -2056,6 +2068,10 @@ class TuiApp:
         message: ChatMessage = {"role": "user", "content": text}
         self._history.append(message)
         self._store.append_message(self._session, message)
+        if self._session.auto_title and self._title_task is None:
+            self._title_task = asyncio.ensure_future(
+                self._auto_title(self._session, describe_content(text))
+            )
         # Live context growth: the submitted message joins the next prompt.
         self._status.context_used += self._estimate(describe_content(text))
         run_history = self._history
@@ -2119,6 +2135,21 @@ class TuiApp:
         if follow_up is not None:
             self._feed.user_message(describe_content(follow_up))
             self._turn_task = asyncio.ensure_future(self._run_turn(follow_up))
+
+    async def _auto_title(self, session: Session, text: str) -> None:
+        """Title an auto-named session from its first message."""
+        try:
+            title = await generate_title(self._runner.provider, self._runner.model, text)
+            if title is None or self._quit or not session.auto_title:
+                return
+            session.auto_title = False
+            self._store.rename(session, unique_name(title, self._store))
+            if self._session is session:
+                self._status.session_name = session.name
+                self._invalidate()
+        finally:
+            if self._title_task is asyncio.current_task():
+                self._title_task = None
 
     async def _run_subagent_turn(self, name: str, prompt: str) -> None:
         """A direct ``@agent`` submission: the subagent answers as a side query.

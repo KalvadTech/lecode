@@ -98,7 +98,8 @@ Targets macOS and Linux; Windows is best-effort.
 lecode --setup                       # import from pi/opencode or answer 4 questions
 export OPENROUTER_API_KEY=sk-or-...  # or keep the key in config.toml
 cd your-project
-lecode                               # name the session, then ask for something
+lecode                               # the first message gives the session its title
+lecode --name "fix auth"             # or choose the session name yourself
 ```
 
 ```text

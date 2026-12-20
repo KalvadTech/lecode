@@ -1,14 +1,11 @@
-"""The startup session-name prompt.
+"""Inline session-name and resume pickers.
 
-Interactive startup always begins here: a single inline prompt_toolkit line,
-looped until :func:`~lecode.session.naming.validate_name` passes. Duplicates
-are suffixed via :func:`~lecode.session.naming.unique_name` (``foo`` →
-``foo-2``) with a notice. Ctrl-C/Ctrl-D abort with ``None`` — the caller
-exits 0 before any session file is created.
+The name prompt is used by commands such as ``/handoff``. It loops until
+:func:`~lecode.session.naming.validate_name` passes and deduplicates through
+:func:`~lecode.session.naming.unique_name`. Ctrl-C/Ctrl-D abort with ``None``.
 
-Also home to :func:`pick_session`, the inline picker a bare ``-r/--resume``
-opens: the folder's sessions are listed numbered and the user picks one by
-number, name, or id prefix (empty input takes the most recent).
+:func:`pick_session` handles a bare ``-r/--resume``: the folder's sessions are
+listed and the user picks one by number, name, or id prefix.
 """
 
 from __future__ import annotations

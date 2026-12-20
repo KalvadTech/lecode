@@ -17,6 +17,16 @@ $X.XXXX` summary goes to stderr, so scripts can pipe the answer cleanly.
 Incomplete accounting uses `cost: known $X.XXXX`; this is only the known
 portion of spending, not a complete total.
 
+## `--name`
+
+Interactive sessions start with a timestamp name and receive a generated title
+from the first message. Use `--name NAME` to choose the name instead. Bare
+`/new` follows the same automatic naming flow; `/new NAME` and `/rename NAME`
+set an explicit name.
+
+`--name` cannot be combined with `--prompt`, `--loop`, `--chain`, `--acp`,
+`--resume`, or `--continue`.
+
 ## `--skill`
 
 For single-prompt headless runs, `--skill NAME` injects the full skill body

@@ -1,4 +1,4 @@
-"""Tests for the startup session-name prompt (pipe-input driven)."""
+"""Tests for the inline session-name prompt (pipe-input driven)."""
 
 from __future__ import annotations
 

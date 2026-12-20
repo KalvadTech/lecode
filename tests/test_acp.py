@@ -393,6 +393,30 @@ async def test_readonly_start_cannot_be_widened(env: Path) -> None:
             await conn.set_session_mode(session_id=session.session_id, mode_id="yolo")
 
 
+async def test_safe_start_stays_hard_readonly_after_set_mode(env: Path) -> None:
+    config = Config.model_validate(
+        {"permissions": {"mode": "yolo", "rules": {"allow": {"write": [{"pattern": "*"}]}}}}
+    )
+    write = {"path": "a.txt", "content": "x"}
+    provider = FakeProvider(
+        [
+            {"tool_calls": [{"id": "c1", "name": "write", "arguments": json.dumps(write)}]},
+            {"text": "ok"},
+        ]
+    )
+    agent = LecodeAcpAgent(
+        config,
+        provider_factory=lambda _: provider,
+        mode="readonly",
+        attach_mcp=False,
+    )
+    async with _connect(agent, RecordingClient()) as conn:
+        session = await conn.new_session(cwd=str(env))
+        await conn.set_session_mode(session_id=session.session_id, mode_id="readonly")
+        await conn.prompt(session_id=session.session_id, prompt=_prompt("write"))
+    assert not (env / "a.txt").exists()
+
+
 async def test_client_mcp_servers_are_attached(env: Path) -> None:
     mock = str(Path(__file__).parent / "mock_mcp_server.py")
     agent = LecodeAcpAgent(

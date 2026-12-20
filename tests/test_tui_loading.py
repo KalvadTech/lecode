@@ -336,11 +336,10 @@ def test_interactive_startup_prints_loading_screen(env, monkeypatch, capsys):
     """run_interactive prints the banner and step lines before the chat."""
     import lecode.cli as cli
 
-    monkeypatch.setattr("lecode.tui.name_prompt.prompt_session_name", _fake_name_prompt)
     monkeypatch.setattr(cli, "build_provider", lambda config, api_key=None: object())
     monkeypatch.setattr("lecode.tui.app.TuiApp", _FakeTui)
     monkeypatch.setattr(cli, "_run_tui", _fake_run_tui)
-    code = cli.run_interactive()
+    code = cli.run_interactive(name="loading-test")
     assert code == 0
     out = capsys.readouterr().out
     # ASCII banner up front, then progressive step lines
@@ -348,10 +347,6 @@ def test_interactive_startup_prints_loading_screen(env, monkeypatch, capsys):
     assert "by Kalvad" in out
     assert "ready" in out and "loading-test" in out and "tools" in out
     assert out.index("██╗") < out.index("ready")  # banner before the summary
-
-
-async def _fake_name_prompt(store):
-    return "loading-test"
 
 
 class _FakeTui:
@@ -371,7 +366,6 @@ def test_catalog_fetch_runs_in_background(env, monkeypatch):
     from lecode.providers.live import LoadedCatalog
 
     events: list[str] = []
-    monkeypatch.setattr("lecode.tui.name_prompt.prompt_session_name", _fake_name_prompt)
     monkeypatch.setattr(cli, "build_provider", lambda config, api_key=None: object())
 
     class FakeTui:
