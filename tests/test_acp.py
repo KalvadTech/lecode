@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,7 +19,11 @@ from acp.schema import (
     AllowedOutcome,
     DeniedOutcome,
     EmbeddedResourceContentBlock,
+    EnvVariable,
     FileEditToolCallContent,
+    HttpHeader,
+    HttpMcpServer,
+    McpServerStdio,
     RequestPermissionResponse,
     ResourceContentBlock,
     TextContentBlock,
@@ -366,3 +371,40 @@ async def test_readonly_start_cannot_be_widened(env: Path) -> None:
         assert [m.id for m in session.modes.available_modes] == ["readonly"]
         with pytest.raises(RequestError):
             await conn.set_session_mode(session_id=session.session_id, mode_id="yolo")
+
+
+async def test_client_mcp_servers_are_attached(env: Path) -> None:
+    mock = str(Path(__file__).parent / "mock_mcp_server.py")
+    agent = LecodeAcpAgent(
+        Config(),
+        provider_factory=lambda _: FakeProvider([]),
+        catalog_loader=None,
+        attach_mcp=True,
+    )
+    async with _connect(agent, RecordingClient()) as conn:
+        session = await conn.new_session(
+            cwd=str(env),
+            mcp_servers=[
+                McpServerStdio(name="companion", command=sys.executable, args=[mock], env=[])
+            ],
+        )
+        live = agent._sessions[session.session_id]
+        assert "mcp:companion:echo" in live.runtime.registry.names()
+        assert "companion" not in agent._config.mcp.servers
+
+
+def test_mcp_server_config_mapping() -> None:
+    http = HttpMcpServer(
+        type="http",
+        name="h",
+        url="http://127.0.0.1:9/mcp",
+        headers=[HttpHeader(name="Authorization", value="Bearer x")],
+    )
+    entry = mapping.mcp_server_config(http)
+    assert entry is not None and entry.transport == "http"
+    assert entry.headers == {"Authorization": "Bearer x"}
+    stdio = McpServerStdio(
+        name="s", command="srv", args=["-v"], env=[EnvVariable(name="K", value="V")]
+    )
+    entry = mapping.mcp_server_config(stdio)
+    assert entry is not None and entry.command == "srv" and entry.env == {"K": "V"}

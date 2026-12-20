@@ -29,6 +29,7 @@ from acp.schema import (
     InitializeResponse,
     ListSessionsResponse,
     LoadSessionResponse,
+    McpCapabilities,
     NewSessionResponse,
     PromptCapabilities,
     PromptResponse,
@@ -156,6 +157,7 @@ class LecodeAcpAgent:
             agent_capabilities=AgentCapabilities(
                 load_session=True,
                 prompt_capabilities=PromptCapabilities(embedded_context=True),
+                mcp_capabilities=McpCapabilities(http=True, sse=True),
                 session_capabilities=SessionCapabilities(
                     list=SessionListCapabilities(), close=SessionCloseCapabilities()
                 ),
@@ -163,13 +165,17 @@ class LecodeAcpAgent:
             agent_info=Implementation(name="lecode", title="lecode", version=__version__),
         )
 
-    async def new_session(self, cwd: str, **_: Any) -> NewSessionResponse:
+    async def new_session(
+        self, cwd: str, mcp_servers: list[Any] | None = None, **_: Any
+    ) -> NewSessionResponse:
         store = SessionStore()
         session = store.create(auto_name(store), cwd, model=self._config.llm.model)
-        live = await self._open(store, session, Path(cwd))
+        live = await self._open(store, session, Path(cwd), mcp_servers)
         return NewSessionResponse(session_id=live.id, modes=self._modes(live))
 
-    async def load_session(self, cwd: str, session_id: str, **_: Any) -> LoadSessionResponse:
+    async def load_session(
+        self, cwd: str, session_id: str, mcp_servers: list[Any] | None = None, **_: Any
+    ) -> LoadSessionResponse:
         if session_id in self._sessions:
             raise RequestError.invalid_params({"message": f"session already open: {session_id}"})
         store = SessionStore()
@@ -179,7 +185,7 @@ class LecodeAcpAgent:
             raise RequestError.invalid_params(
                 {"message": f"unknown session: {session_id}"}
             ) from None
-        live = await self._open(store, session, Path(cwd))
+        live = await self._open(store, session, Path(cwd), mcp_servers)
         for update in mapping.replay_updates(store.load_for_model(session), live.cwd):
             await self._send(live.id, update)
         return LoadSessionResponse(modes=self._modes(live))
@@ -287,7 +293,27 @@ class LecodeAcpAgent:
             self._catalog = catalog or Catalog.default()
         return self._catalog
 
-    async def _open(self, store: SessionStore, session: Session, cwd: Path) -> _LiveSession:
+    def _session_config(self, mcp_servers: list[Any] | None) -> Config:
+        if not mcp_servers:
+            return self._config
+        config = self._config.model_copy(deep=True)
+        for server in mcp_servers:
+            entry = mapping.mcp_server_config(server)
+            if entry is None:
+                log.warning("acp: unsupported MCP server type for %r, skipped", server.name)
+            elif server.name in config.mcp.servers:
+                log.warning("acp: MCP server %r already configured, keeping config", server.name)
+            else:
+                config.mcp.servers[server.name] = entry
+        return config
+
+    async def _open(
+        self,
+        store: SessionStore,
+        session: Session,
+        cwd: Path,
+        mcp_servers: list[Any] | None = None,
+    ) -> _LiveSession:
         try:
             lock = store.acquire_lock(session)
         except SessionInUseError as exc:
@@ -295,7 +321,7 @@ class LecodeAcpAgent:
         try:
             catalog = await self._load_catalog()
             runtime = build_runtime(
-                self._config,
+                self._session_config(mcp_servers),
                 cwd,
                 session=session,
                 store=store,

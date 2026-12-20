@@ -130,5 +130,10 @@ session updates. Permission `ask` rules become `session/request_permission`;
 `ask_user` questions are asked one by one through the same request, with a
 "Skip" option.
 
-Not supported yet: client-provided MCP servers, client file system and
+MCP servers the client sends in `session/new` or `session/load` (stdio, HTTP,
+or SSE) are added to that session only, next to the configured ones. A
+configured server with the same name wins. Their tools go through the same
+permission checks. This is how Codeg's MCP companion reaches lecode.
+
+Not supported yet: client file system and
 terminal methods, image prompts, slash commands, and model switching.

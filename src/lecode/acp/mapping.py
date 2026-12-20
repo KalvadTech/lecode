@@ -14,9 +14,12 @@ from acp.schema import (
     ContentToolCallContent,
     EmbeddedResourceContentBlock,
     FileEditToolCallContent,
+    HttpMcpServer,
+    McpServerStdio,
     PermissionOption,
     PlanEntry,
     ResourceContentBlock,
+    SseMcpServer,
     TextContentBlock,
     TextResourceContents,
     ToolCallLocation,
@@ -26,6 +29,7 @@ from acp.schema import (
 )
 
 from lecode.agent.runner import ToolCall, ToolResult
+from lecode.config.models import McpServerConfig
 from lecode.multimodal import describe_content
 from lecode.permission.checker import AllowAlways, AllowOnce, ApprovalDecision, Deny
 from lecode.permission.patterns import target_of
@@ -259,3 +263,21 @@ def replay_updates(history: Sequence[Mapping[str, Any]], cwd: Path) -> list[Any]
                 )
             )
     return updates
+
+
+def mcp_server_config(server: object) -> McpServerConfig | None:
+    """A client-provided ACP MCP server as a ``[mcp.servers]`` entry; None if unsupported."""
+    if isinstance(server, McpServerStdio):
+        return McpServerConfig(
+            transport="stdio",
+            command=server.command,
+            args=list(server.args),
+            env={e.name: e.value for e in server.env},
+        )
+    if isinstance(server, HttpMcpServer | SseMcpServer):
+        return McpServerConfig(
+            transport="http" if isinstance(server, HttpMcpServer) else "sse",
+            url=server.url,
+            headers={h.name: h.value for h in server.headers},
+        )
+    return None
