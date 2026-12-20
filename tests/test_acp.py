@@ -408,3 +408,21 @@ def test_mcp_server_config_mapping() -> None:
     )
     entry = mapping.mcp_server_config(stdio)
     assert entry is not None and entry.command == "srv" and entry.env == {"K": "V"}
+
+
+async def test_failed_open_releases_the_session(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import lecode.extras.mcp_client as mcp_client
+
+    async def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("attach failed")
+
+    monkeypatch.setattr(mcp_client, "attach_mcp", broken)
+    agent = LecodeAcpAgent(Config(), provider_factory=lambda _: FakeProvider([]), attach_mcp=True)
+    with pytest.raises(RuntimeError):
+        await agent.new_session(cwd=str(env))
+    assert agent._sessions == {}
+    store = SessionStore()
+    [meta] = store.list_sessions(str(env))
+    lock = store.acquire_lock(store.open(meta.id))
+    assert lock is not None
+    lock.release()

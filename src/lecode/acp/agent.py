@@ -357,14 +357,20 @@ class LecodeAcpAgent:
         runtime.ctx.approval_callback = approve
         runtime.ctx.question_callback = ask
         self._sessions[live.id] = live
-        if self._attach_mcp:
-            from lecode.extras.mcp_client import attach_mcp
+        try:
+            if self._attach_mcp:
+                from lecode.extras.mcp_client import attach_mcp
 
-            await attach_mcp(
-                runtime.registry, runtime.ctx, notify=lambda text: log.info("%s", text)
-            )
-        if runtime.hooks is not None:
-            await runtime.hooks.fire(SESSION_START)
+                await attach_mcp(
+                    runtime.registry, runtime.ctx, notify=lambda text: log.info("%s", text)
+                )
+            if runtime.hooks is not None:
+                await runtime.hooks.fire(SESSION_START)
+        except BaseException:
+            self._sessions.pop(live.id, None)
+            with suppress(Exception):
+                await self._close(live, fire_end=False)
+            raise
         return live
 
     def _apply_mode(self, live: _LiveSession) -> None:
@@ -377,14 +383,14 @@ class LecodeAcpAgent:
             checker = checker.for_agent(agent.overlay)
         ctx.permission_checker = checker
 
-    async def _close(self, live: _LiveSession) -> None:
+    async def _close(self, live: _LiveSession, *, fire_end: bool = True) -> None:
         if live.turn is not None:
             live.turn.cancel()
             with suppress(BaseException):
                 await live.turn
         ctx = live.runtime.ctx
         try:
-            if live.runtime.hooks is not None:
+            if fire_end and live.runtime.hooks is not None:
                 await live.runtime.hooks.fire(SESSION_END)
             from lecode.extras.mcp_client import MCP_EXTRA
 
