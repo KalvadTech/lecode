@@ -991,6 +991,7 @@ def run_acp(
     tls_verify: bool = True,
     read_only: bool = False,
     allowed_tools: str | None = None,
+    max_turns: int | None = None,
 ) -> int:
     """Serve the Agent Client Protocol on stdio until the client disconnects."""
     from lecode.acp.agent import LecodeAcpAgent, serve
@@ -1006,7 +1007,7 @@ def run_acp(
             base_url=base_url,
             auth_policy=auth_policy,
             tls_verify=tls_verify,
-            max_turns=None,
+            max_turns=max_turns,
         )
         try:
             resolve_api_key(resolve_provider(config).name, config, cli_key=api_key)
@@ -1438,7 +1439,7 @@ def callback(
                 "allowed_tools": allowed_tools,
             }
             if acp:
-                raise typer.Exit(run_acp(**common))
+                raise typer.Exit(run_acp(**common, max_turns=max_turns))
             if loop is not None:
                 raise typer.Exit(
                     run_loop_mode(

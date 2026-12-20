@@ -112,7 +112,8 @@ output; JSON is unavailable for interactive, setup, and hooks-test modes.
 `lecode --acp` serves the [Agent Client Protocol](https://agentclientprotocol.com)
 on stdio, so editors and web managers (Zed, Codeg, AgentPane, ...) can drive
 lecode the same way they drive Claude Code or Codex. It accepts the model,
-provider, `--safe`, and `--allowed-tools` flags; it cannot be combined with
+provider, `--safe`, `--allowed-tools`, and `--max-turns` (per prompt) flags;
+it cannot be combined with
 `--prompt`, `--loop`, or `--chain`.
 
 Each ACP session is a normal lecode session in the same store, with the same

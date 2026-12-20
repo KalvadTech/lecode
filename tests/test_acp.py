@@ -446,3 +446,17 @@ async def test_failed_open_releases_the_session(env: Path, monkeypatch: pytest.M
     lock = store.acquire_lock(store.open(meta.id))
     assert lock is not None
     lock.release()
+
+
+def test_run_acp_applies_max_turns(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import lecode.acp.agent as acp_agent
+    from lecode.cli import EXIT_OK, run_acp
+
+    seen: list[int] = []
+
+    async def fake_serve(agent: LecodeAcpAgent) -> None:
+        seen.append(agent._config.agent.max_turns)
+
+    monkeypatch.setattr(acp_agent, "serve", fake_serve)
+    assert run_acp(api_key="test-key", max_turns=3) == EXIT_OK
+    assert seen == [3]
