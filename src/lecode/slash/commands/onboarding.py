@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from lecode.context.resources import load_text
 from lecode.extras.proc import run_proc
-from lecode.slash.commands._common import _busy, _clip
+from lecode.slash.commands._common import _busy, _clip, _refused_under_safe
 from lecode.tui.input import open_in_editor
 
 if TYPE_CHECKING:
@@ -45,6 +45,8 @@ Guidance for AI coding agents working in this repository.
 
 async def cmd_init(app: TuiApp, args: list[str]) -> None:
     """``/init``: write a starter AGENTS.md in the cwd (never overwrites)."""
+    if _refused_under_safe(app, "/init", "it writes AGENTS.md"):
+        return
     path = app.runtime.ctx.cwd / "AGENTS.md"
     if path.exists():
         app.feed.error(f"AGENTS.md already exists: {path}")

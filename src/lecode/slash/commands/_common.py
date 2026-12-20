@@ -21,6 +21,14 @@ def _busy(app: TuiApp) -> bool:
     return False
 
 
+def _refused_under_safe(app: TuiApp, command: str, why: str) -> bool:
+    """Refuse a command that writes to the repository in a ``--safe`` session."""
+    if not app.runtime.ctx.permission_checker.hard_read_only:
+        return False
+    app.feed.error(f"{command}: refused under --safe ({why})")
+    return True
+
+
 def _text_of(message: dict) -> str:
     content = message.get("content")
     if isinstance(content, list):

@@ -134,16 +134,27 @@ async def cmd_permissions(app: TuiApp, args: list[str]) -> None:
     if mode not in PERMISSION_MODES:
         app.feed.error(f"unknown mode: {mode} (modes: {', '.join(PERMISSION_MODES)})")
         return
-    app.set_permission_mode(cast(PermissionMode, mode))
-    app.feed.info(f"permission mode: {mode}")
+    _switch_permission_mode(app, cast(PermissionMode, mode))
+
+
+def _switch_permission_mode(app: TuiApp, mode: PermissionMode) -> None:
+    app.set_permission_mode(mode)
+    checker = app.runtime.ctx.permission_checker
+    if checker.hard_read_only:
+        app.feed.info("permission mode: readonly (kept read-only by --safe)")
+    elif checker.mode != mode:
+        app.feed.info(
+            f"permission mode: {mode} (the {app.runtime.agent_name} agent stays read-only)"
+        )
+    else:
+        app.feed.info(f"permission mode: {mode}")
 
 
 async def cmd_toggle(app: TuiApp, args: list[str]) -> None:
     """``/toggle``: cycle the readonly ↔ yolo pair."""
     current = app.runtime.ctx.permission_checker.mode
     mode = "readonly" if current == "yolo" else "yolo"
-    app.set_permission_mode(mode)
-    app.feed.info(f"permission mode: {mode}")
+    _switch_permission_mode(app, mode)
 
 
 # -- pierre ---------------------------------------------------------------------

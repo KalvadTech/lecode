@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from lecode.extras.loop_mode import DEFAULT_MAX_ITERATIONS
 from lecode.extras.status_signals import GIT_CONFLICT
 from lecode.extras.worktree import WorktreeError, WorktreeManager
-from lecode.slash.commands._common import _busy
+from lecode.slash.commands._common import _busy, _refused_under_safe
 
 if TYPE_CHECKING:
     from lecode.tui.app import TuiApp
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 async def cmd_worktree(app: TuiApp, args: list[str]) -> None:
     """``/worktree <name>``: create an isolated worktree+branch and switch in."""
-    if _busy(app):
+    if _busy(app) or _refused_under_safe(app, "/worktree", "git worktree add writes a branch"):
         return
     if app._worktree is not None:
         app.feed.error(f"already in worktree '{app._worktree.name}' (/wt-exit first)")
@@ -39,7 +39,7 @@ async def cmd_worktree(app: TuiApp, args: list[str]) -> None:
 async def cmd_wt_merge(app: TuiApp, args: list[str]) -> None:
     """``/wt-merge``: merge the worktree branch back; conflicts are reported,
     never auto-resolved (the merge stays in progress for manual resolution)."""
-    if _busy(app):
+    if _busy(app) or _refused_under_safe(app, "/wt-merge", "git merge writes to the checkout"):
         return
     if app._worktree is None or app._worktree_manager is None:
         app.feed.error("not in a worktree (see /worktree)")

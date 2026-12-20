@@ -17,19 +17,25 @@ from lecode.tui.app import TuiApp
 
 
 def build_tui_app(
-    tmp_path, provider: Any, config: Config, *, session_name: str = "s", catalog: Any = None
+    tmp_path,
+    provider: Any,
+    config: Config,
+    *,
+    session_name: str = "s",
+    catalog: Any = None,
+    read_only: bool = False,
 ) -> tuple[TuiApp, StringIO]:
     """A TuiApp over ``provider`` in a new session, with a recorded console."""
     store = SessionStore()
     session = store.create(session_name, tmp_path, model=config.llm.model)
-    runtime = build_runtime(config, tmp_path, session=session, store=store)
+    runtime = build_runtime(config, tmp_path, session=session, store=store, read_only=read_only)
     out = StringIO()
     console = Console(record=True, file=out, width=200)
     app = TuiApp(config, runtime, provider, session, store, console=console, catalog=catalog)
     return app, out
 
 
-def make_app(tmp_path, monkeypatch, script, config=None):
+def make_app(tmp_path, monkeypatch, script, config=None, read_only=False):
     """A TuiApp over a FakeProvider with a recorded console."""
     monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setenv("LECODE_SKILLS_DIR", str(tmp_path / "global-skills"))
@@ -38,7 +44,12 @@ def make_app(tmp_path, monkeypatch, script, config=None):
     config.notifications.enabled = False  # never play sounds in tests
     provider = FakeProvider(script)
     app, out = build_tui_app(
-        tmp_path, provider, config, session_name="test-session", catalog=sample_catalog()
+        tmp_path,
+        provider,
+        config,
+        session_name="test-session",
+        catalog=sample_catalog(),
+        read_only=read_only,
     )
     return app, provider, out
 
@@ -62,8 +73,8 @@ class BlockingProvider:
         yield Done(finish_reason="stop")
 
 
-def make_blocking_app(tmp_path, monkeypatch, config=None):
-    app, _, out = make_app(tmp_path, monkeypatch, [], config=config)
+def make_blocking_app(tmp_path, monkeypatch, config=None, read_only=False):
+    app, _, out = make_app(tmp_path, monkeypatch, [], config=config, read_only=read_only)
     provider = BlockingProvider()
     app._runner.provider = provider
     return app, provider, out
