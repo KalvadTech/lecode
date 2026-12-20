@@ -16,6 +16,7 @@ from asyncio.streams import FlowControlMixin
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -191,11 +192,13 @@ class LecodeAcpAgent:
         return LoadSessionResponse(modes=self._modes(live))
 
     async def list_sessions(self, cwd: str | None = None, **_: Any) -> ListSessionsResponse:
-        metas = SessionStore().list_sessions(cwd)
+        store = SessionStore()
         return ListSessionsResponse(
             sessions=[
-                SessionInfo(session_id=m.id, cwd=m.cwd, title=m.name, updated_at=m.created_at)
-                for m in metas
+                SessionInfo(
+                    session_id=m.id, cwd=m.cwd, title=m.name, updated_at=_updated_at(store, m)
+                )
+                for m in store.list_sessions(cwd)
             ]
         )
 
@@ -518,6 +521,15 @@ async def _protocol_streams() -> tuple[asyncio.StreamReader, asyncio.StreamWrite
         lambda: protocol, os.fdopen(proto_out, "wb", buffering=0)
     )
     return reader, asyncio.StreamWriter(transport, protocol, None, loop)
+
+
+def _updated_at(store: SessionStore, meta: Any) -> str:
+    # Sessions are append-only, so the file's mtime is the last activity.
+    try:
+        mtime = (store.sessions_dir / f"{meta.id}.jsonl").stat().st_mtime
+    except OSError:
+        return meta.created_at
+    return datetime.fromtimestamp(mtime, UTC).isoformat()
 
 
 async def serve(agent: LecodeAcpAgent) -> None:

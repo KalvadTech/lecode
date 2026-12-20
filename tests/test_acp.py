@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 import sys
 from collections.abc import AsyncIterator, Callable
@@ -258,6 +259,10 @@ async def test_load_session_replays_history(env: Path) -> None:
     async with _connect(_agent(FakeProvider([])), client) as conn:
         listed = await conn.list_sessions(cwd=str(env))
         assert [s.session_id for s in listed.sessions] == [session.session_id]
+        store = SessionStore()
+        os.utime(store.sessions_dir / f"{session.session_id}.jsonl", (2e9, 2e9))
+        [info] = (await conn.list_sessions(cwd=str(env))).sessions
+        assert info.updated_at == "2033-05-18T03:33:20+00:00"
         await conn.load_session(cwd=str(env), session_id=session.session_id)
         await _settle()
     assert [u.content.text for u in client.of(UserMessageChunk)] == ["first question"]
