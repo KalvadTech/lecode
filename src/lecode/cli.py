@@ -249,6 +249,12 @@ app = typer.Typer(
 )
 
 
+def _print_version(value: bool) -> None:
+    if value:
+        typer.echo(f"lecode {__version__}")
+        raise typer.Exit(EXIT_OK)
+
+
 def check_dependencies() -> None:
     """Abort startup (exit code 2) if fd/rg/rtk are missing from PATH."""
     missing = find_missing_binaries()
@@ -1297,6 +1303,15 @@ def _read_stdin_prompt() -> str:
 
 @app.callback(cls=_LeCodeGroup, invoke_without_command=True)
 def callback(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            callback=_print_version,
+            is_eager=True,
+            help="Print the version and exit.",
+        ),
+    ] = False,
     prompt: Annotated[
         str | None,
         typer.Option(

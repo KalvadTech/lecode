@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from importlib.metadata import version
 
 import pytest
 from typer.testing import CliRunner
@@ -19,6 +20,13 @@ def test_help_flag_short():
         assert result.exit_code == EXIT_OK
         plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
         assert "Usage: lecode" in plain
+
+
+def test_version_flag_prints_package_version_without_dependencies(monkeypatch):
+    monkeypatch.setattr("lecode.cli.find_missing_binaries", lambda: _fake_missing())
+    result = runner.invoke(app, ["--version"])
+    assert result.exit_code == EXIT_OK
+    assert result.output == f"lecode {version('lecode')}\n"
 
 
 def test_startup_fails_when_binaries_missing(monkeypatch):
