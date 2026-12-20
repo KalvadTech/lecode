@@ -6,7 +6,7 @@ import json
 import re
 
 import pytest
-from tests.test_tui_app import make_app, make_blocking_app, wait_for
+from tests.tui_helpers import make_app, make_blocking_app, wait_for
 
 from lecode.config.models import Config
 from lecode.permission import Decision

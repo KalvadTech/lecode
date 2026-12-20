@@ -135,10 +135,12 @@ def test_yolo_allows_everything():
     ("tool", "args", "expected"),
     [
         ("read", {"path": "a.py"}, Decision.ALLOW),
+        ("index", {"path": "a.py"}, Decision.ALLOW),
         ("grep", {"pattern": "x"}, Decision.ALLOW),
         ("find_files", {"pattern": "*.py"}, Decision.ALLOW),
         ("list_dir", {"path": "."}, Decision.ALLOW),
         ("lsp_diagnostics", {"path": "a.py"}, Decision.ALLOW),
+        ("tool_search", {"query": "x"}, Decision.ALLOW),
         ("memory_read", {}, Decision.ALLOW),
         ("memory_search", {"query": "x"}, Decision.ALLOW),
         ("ask_user", {"questions": []}, Decision.ALLOW),

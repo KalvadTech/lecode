@@ -10,6 +10,7 @@ Ask becomes a denial ("requires approval"). Deny is never converted.
 
 from __future__ import annotations
 
+import difflib
 import json
 import time
 from collections.abc import Iterable
@@ -20,10 +21,29 @@ from typing import Any
 from lecode.config.models import Config
 from lecode.permission import AllowAlways, Decision, Deny, PermissionChecker
 from lecode.permission.checker import CheckResult
+from lecode.providers.types import ChatMessage
 from lecode.telemetry import capture_exception, record_tool_call
 
 #: Cap on tool-argument JSON size (guard against runaway payloads).
 MAX_ARGS_BYTES = 1_000_000
+
+
+def change_summary(path: Path, cwd: Path, old: str, new: str) -> str:
+    """``src/x.py +3 -1``: a file change for display (``ToolResult.metadata``)."""
+    added = removed = 0
+    diff = difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0)
+    for row in diff:
+        if row.startswith(("+++", "---")):
+            continue
+        if row.startswith("+"):
+            added += 1
+        elif row.startswith("-"):
+            removed += 1
+    try:
+        shown = str(path.relative_to(cwd))
+    except ValueError:
+        shown = str(path)
+    return f"{shown} +{added} -{removed}"
 
 
 @dataclass
@@ -186,7 +206,7 @@ class ToolRegistry:
 
     async def dispatch(
         self, call_id: str, name: str, args_json: str, ctx: ToolContext
-    ) -> dict[str, Any]:
+    ) -> ChatMessage:
         """Permission-check, parse, and run one tool call; never raises.
 
         Returns a ``role: tool`` message dict for the conversation history.
@@ -196,7 +216,7 @@ class ToolRegistry:
 
     async def dispatch_result(
         self, call_id: str, name: str, args_json: str, ctx: ToolContext
-    ) -> tuple[dict[str, Any], ToolResult]:
+    ) -> tuple[ChatMessage, ToolResult]:
         """Like :meth:`dispatch`, but also returns the :class:`ToolResult`.
 
         The runner uses this to report error status through its events
@@ -206,7 +226,7 @@ class ToolRegistry:
         # Wire content: normally the text; tools may attach content parts
         # (the read tool's image rendering) via result metadata.
         content = result.metadata.get("content_parts") or result.content
-        message = {
+        message: ChatMessage = {
             "role": "tool",
             "tool_call_id": call_id,
             "name": name,

@@ -150,6 +150,62 @@ def test_headless_reads_prompt_from_stdin(headless):
     assert user_messages == [{"role": "user", "content": "stdin prompt"}]
 
 
+def test_headless_loads_named_skills_once(headless):
+    tmp_path, use_script = headless
+    project_skill = tmp_path / ".agents" / "skills" / "pdf" / "SKILL.md"
+    project_skill.parent.mkdir(parents=True)
+    project_skill.write_text("---\ndescription: Work with PDFs\n---\nPDF INSTRUCTIONS\n")
+    global_skill = tmp_path / "global-skills" / "review" / "SKILL.md"
+    global_skill.parent.mkdir(parents=True)
+    global_skill.write_text("---\ndescription: Review output\n---\nREVIEW INSTRUCTIONS\n")
+    provider = use_script([{"text": "done"}])
+
+    result = runner.invoke(
+        app,
+        [
+            "-p",
+            "do the task",
+            "--skill",
+            "pdf",
+            "--skill",
+            "review",
+            "--skill",
+            "pdf",
+        ],
+    )
+
+    assert result.exit_code == EXIT_OK, result.output
+    user_messages = [m for m in provider.requests[0]["messages"] if m["role"] == "user"]
+    assert user_messages == [
+        {
+            "role": "user",
+            "content": "PDF INSTRUCTIONS\n\nREVIEW INSTRUCTIONS\n\ndo the task",
+        }
+    ]
+
+
+def test_headless_unknown_skill_is_startup_error(headless):
+    tmp_path, use_script = headless
+    skill_file = tmp_path / ".agents" / "skills" / "pdf" / "SKILL.md"
+    skill_file.parent.mkdir(parents=True)
+    skill_file.write_text("---\ndescription: Work with PDFs\n---\nPDF INSTRUCTIONS\n")
+    provider = use_script([{"text": "never sent"}])
+
+    result = runner.invoke(app, ["-p", "hello", "--skill", "missing"])
+
+    assert result.exit_code == EXIT_STARTUP
+    assert "unknown skill 'missing' (available: pdf)" in result.stderr
+    assert provider.requests == []
+
+
+@pytest.mark.parametrize("args", [[], ["--loop", "plan.md"], ["--chain", "topic"]])
+def test_skill_requires_single_prompt_mode(headless, args):
+    result = runner.invoke(app, [*args, "--skill", "pdf"])
+
+    assert result.exit_code == EXIT_STARTUP
+    assert "--skill requires --prompt" in result.stderr
+
+
 def test_headless_creates_auto_named_session(headless):
     tmp_path, use_script = headless
     use_script([{"text": "ok"}])

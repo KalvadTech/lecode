@@ -330,12 +330,11 @@ def git(cwd, *args):
     ).stdout.strip()
 
 
-@pytest.mark.asyncio
-async def test_write_worktree_pins_parent_head_and_readonly_shares_parent_cwd(setup):
-    manager, ctx, _, _, _ = setup
-    git(ctx.cwd, "init", "-b", "main")
+def init_repo(cwd):
+    """A ``main`` repo with one empty commit."""
+    git(cwd, "init", "-b", "main")
     git(
-        ctx.cwd,
+        cwd,
         "-c",
         "user.name=Test",
         "-c",
@@ -345,6 +344,12 @@ async def test_write_worktree_pins_parent_head_and_readonly_shares_parent_cwd(se
         "-m",
         "initial",
     )
+
+
+@pytest.mark.asyncio
+async def test_write_worktree_pins_parent_head_and_readonly_shares_parent_cwd(setup):
+    manager, ctx, _, _, _ = setup
+    init_repo(ctx.cwd)
     agents = ctx.extras["agents"]
     ctx.extras["agents"] = AgentRegistry(
         {
@@ -1002,18 +1007,7 @@ async def test_shutdown_rejects_followup_before_writing_without_child_lock(setup
 @pytest.mark.asyncio
 async def test_dirty_root_requires_human_confirmation_and_detached_is_refused(setup):
     manager, ctx, _, _, _ = setup
-    git(ctx.cwd, "init", "-b", "main")
-    git(
-        ctx.cwd,
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "initial",
-    )
+    init_repo(ctx.cwd)
     ctx.extras["agents"] = AgentRegistry(
         {
             "writer": AgentDefinition("writer", "write", "", mode="subagent"),
@@ -1305,18 +1299,7 @@ async def test_child_question_is_answered_at_safe_parent_boundary(setup, supervi
     manager, ctx, _, store, session = setup
     nested = supervisor != "root"
     if supervisor == "writable":
-        git(ctx.cwd, "init", "-b", "main")
-        git(
-            ctx.cwd,
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "--allow-empty",
-            "-m",
-            "initial",
-        )
+        init_repo(ctx.cwd)
         ctx.extras["agents"] = AgentRegistry(
             {
                 "writer": AgentDefinition("writer", "write", "", mode="subagent"),
@@ -1531,18 +1514,7 @@ async def test_write_followup_requires_workspace_guard_before_provider(setup, ac
     manager, ctx, provider, _, _ = setup
     # Missing guard must still fail closed even though production supplies one.
     manager.workspace_guard = None
-    git(ctx.cwd, "init", "-b", "main")
-    git(
-        ctx.cwd,
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "initial",
-    )
+    init_repo(ctx.cwd)
     ctx.extras["agents"] = AgentRegistry(
         {
             "writer": AgentDefinition("writer", "write", "", mode="subagent"),
@@ -1579,18 +1551,7 @@ async def test_write_followup_requires_workspace_guard_before_provider(setup, ac
 @pytest.mark.asyncio
 async def test_waiting_worker_control_yields_after_read_and_reacquires_at_cap(setup):
     manager, ctx, _, store, _ = setup
-    git(ctx.cwd, "init", "-b", "main")
-    git(
-        ctx.cwd,
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "--allow-empty",
-        "-m",
-        "initial",
-    )
+    init_repo(ctx.cwd)
     end_started = ctx.cwd / "end-started"
     release_end = ctx.cwd / "release-end"
     script = ctx.cwd / "end.py"

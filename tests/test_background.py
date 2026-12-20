@@ -9,7 +9,7 @@ import subprocess
 import pytest
 from tests.fakes import FakeProvider
 from tests.test_subagents import make_runtime
-from tests.test_tui_app import make_app, wait_for
+from tests.tui_helpers import make_app, wait_for
 from typer.testing import CliRunner
 
 from lecode.agent.runner import AgentRunner

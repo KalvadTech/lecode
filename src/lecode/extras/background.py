@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import logging
 import os
 import time
 from collections.abc import Awaitable, Callable
@@ -181,7 +182,7 @@ class BackgroundTaskManager:
             id=task_id,
             kind=kind,
             description=description,
-            task=None,  # type: ignore[arg-type]  # set just below
+            task=None,  # ty: ignore[invalid-argument-type]  # set just below
             log_path=log_dir / f"{task_id}.log",
             term=term,
             kill=kill,
@@ -275,8 +276,8 @@ class BackgroundTaskManager:
                 task = asyncio.ensure_future(result)
                 self._notify_tasks.add(task)
                 task.add_done_callback(self._notify_tasks.discard)
-        except Exception:
-            pass  # notifications never break the task
+        except Exception:  # notifications never break the task
+            logging.getLogger(__name__).debug("background notify failed", exc_info=True)
 
     # -- internals --------------------------------------------------------------------
 
@@ -310,7 +311,7 @@ def start_shell_task(
     proc_slot: dict[str, Any] = {}
 
     async def body(emit: Emit) -> tuple[str, int | None]:
-        output, exit_code, timed_out, idle_killed = await _run_shell(
+        output, exit_code, timed_out, idle_killed, interrupted = await _run_shell(
             command,
             cwd,
             timeout,
@@ -321,11 +322,13 @@ def start_shell_task(
         )
         text = output.decode("utf-8", errors="replace").rstrip("\n") or "(no output)"
         notes: list[str] = []
+        if interrupted:
+            notes.append("interrupted, partial output")
         if timed_out:
             notes.append(f"timed out after {timeout}s")
         if idle_killed:
             notes.append(f"killed: no output for {idle_timeout}s")
-        if exit_code != 0 and not (timed_out or idle_killed):
+        if exit_code != 0 and not (timed_out or idle_killed or interrupted):
             notes.append(f"exit code {exit_code}")
         if notes:
             text += f"\n[{'; '.join(notes)}]"

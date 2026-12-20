@@ -15,7 +15,7 @@ from os.path import realpath
 from pathlib import Path
 
 import pytest
-from tests.test_tui_app import FakeTui, _name_prompt, make_app
+from tests.tui_helpers import FakeTui, _name_prompt, make_app
 from typer.testing import CliRunner
 
 from lecode.cli import app as cli_app

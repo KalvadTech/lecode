@@ -13,6 +13,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 from tests.fakes import FakeProvider, sample_catalog
+from tests.tui_helpers import build_tui_app
 
 from lecode.agent.builder import build_runtime
 from lecode.config.models import Config
@@ -370,18 +371,7 @@ async def test_pipe_smoke_with_pickers(tmp_path, monkeypatch):
     monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
     config = Config()
     config.notifications.enabled = False  # never play sounds in tests
-    store = SessionStore()
-    session = store.create("s", tmp_path, model=config.llm.model)
-    runtime = build_runtime(config, tmp_path, session=session, store=store)
-    out = StringIO()
-    app = TuiApp(
-        config,
-        runtime,
-        FakeProvider([{"text": "picker smoke answer"}]),
-        session,
-        store,
-        console=Console(record=True, file=out, width=200),
-    )
+    app, out = build_tui_app(tmp_path, FakeProvider([{"text": "picker smoke answer"}]), config)
     with create_pipe_input() as inp:
         inp.send_text("hello\r")
         task = asyncio.ensure_future(app.run(input=inp, output=DummyOutput()))

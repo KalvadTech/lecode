@@ -73,7 +73,7 @@ def _wrap(tool: Tool, dispatcher: HookDispatcher) -> None:
         return result
 
     tool.run = hooked_run
-    tool._hooks_applied = True  # type: ignore[attr-defined]
+    tool._hooks_applied = True  # ty: ignore[missing-attribute]
 
 
 def apply_hooks(registry: ToolRegistry, dispatcher: HookDispatcher) -> ToolRegistry:

@@ -159,6 +159,8 @@ class FileTokenStorage:
         expires_in = (data.get("tokens") or {}).get("expires_in")
         if isinstance(acquired, bool) or not isinstance(acquired, (int, float)):
             return None
+        if expires_in is None:
+            return None
         try:
             return acquired + int(expires_in)
         except TypeError, ValueError:

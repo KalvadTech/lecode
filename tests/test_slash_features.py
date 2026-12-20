@@ -7,9 +7,9 @@ import shlex
 import shutil
 
 import pytest
-from tests.test_tui_app import make_app
 from tests.test_worker_controls import commit, review_heads
 from tests.test_worktree import make_repo
+from tests.tui_helpers import make_app
 
 from lecode.config.models import PermissionRule, PermissionRuleSet
 from lecode.context.agents import AgentDefinition, AgentRegistry
@@ -456,6 +456,10 @@ async def test_doctor_all_sections(tmp_path, monkeypatch):
         "rg:",
         "rtk:",
         "config:",
+        "prompt:",
+        "context:",
+        "skills:",
+        "pierre:",
         "provider:",
         "model:",
         "connectivity: reachable — 2 models",

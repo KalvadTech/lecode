@@ -15,6 +15,7 @@ the next user message only, then clear.
 from __future__ import annotations
 
 import base64
+import builtins
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -215,7 +216,7 @@ class AttachmentStore:
     def __len__(self) -> int:
         return len(self._items)
 
-    def list(self) -> list[Attachment]:
+    def list(self) -> builtins.list[Attachment]:
         return list(self._items)
 
     def add(self, attachment: Attachment) -> None:

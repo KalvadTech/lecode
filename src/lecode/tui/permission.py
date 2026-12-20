@@ -18,8 +18,8 @@ from functools import partial
 
 from lecode.permission import ApprovalDecision
 
-#: Target shown in the prompt line before truncation.
-_TARGET_MAX_LEN = 60
+#: Longest target kept inline in the one-line prompt; longer ones go below it.
+_TARGET_INLINE_MAX_LEN = 60
 
 
 @dataclass
@@ -35,11 +35,18 @@ class PendingApproval:
 
 
 def approval_prompt_text(tool_name: str, target: str, *, allow_always: bool = True) -> str:
-    """The one-line ask: ``allow bash 'ls'? (y)once (a)lways (n)deny — ESC denies``."""
+    """The ask: ``allow bash 'ls'? (y)once (a)lways (n)deny, ESC denies``.
+
+    The target is never cut: a long or multi-line one goes below the ask,
+    indented, so what is approved is always shown in full.
+    """
     if not allow_always:
-        return f"{target}\n(y)es (n)o — ESC denies"
-    shown = target if len(target) <= _TARGET_MAX_LEN else target[: _TARGET_MAX_LEN - 1] + "…"
-    return f"allow {tool_name} '{shown}'? (y)once (a)lways (n)deny — ESC denies"
+        return f"{target}\n(y)es (n)o, ESC denies"
+    keys = "(y)once (a)lways (n)deny, ESC denies"
+    if len(target) <= _TARGET_INLINE_MAX_LEN and "\n" not in target:
+        return f"allow {tool_name} '{target}'? {keys}"
+    body = "\n".join(f"    {row}" for row in target.splitlines())
+    return f"allow {tool_name}? {keys}\n{body}"
 
 
 class ApprovalPrompt:

@@ -12,7 +12,12 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from lecode.tui.display import clip_cells
+
+if TYPE_CHECKING:
+    from prompt_toolkit.formatted_text import StyleAndTextTuples
 
 #: Cap on one rendered option line.
 _OPTION_MAX_LEN = 100
@@ -40,7 +45,7 @@ class PendingQuestion:
 
 
 def _clip(text: str) -> str:
-    return text if len(text) <= _OPTION_MAX_LEN else text[: _OPTION_MAX_LEN - 1] + "…"
+    return clip_cells(text, _OPTION_MAX_LEN)
 
 
 def question_heading(question: dict[str, Any]) -> str:
@@ -61,14 +66,14 @@ def question_hint(question: dict[str, Any], custom: bool = False) -> str:
 
 def question_rows(
     question: dict[str, Any], highlight: int, selected: set[int]
-) -> list[tuple[str, str]]:
+) -> StyleAndTextTuples:
     """Styled ``(style, text)`` rows for the picker panel's option list.
 
     The final row is the always-present free-text affordance; its index is
     ``len(options)`` and selecting it enters custom-answer mode.
     """
     multi = bool(question.get("multi_select"))
-    rows: list[tuple[str, str]] = []
+    rows: StyleAndTextTuples = []
     for i, option in enumerate(question["options"]):
         if i:
             rows.append(("", "\n"))
@@ -76,7 +81,7 @@ def question_rows(
         marker = ("[x] " if i in selected else "[ ] ") if multi else ""
         text = marker + _clip(str(option["label"]))
         if option.get("description"):
-            text += f" — {_clip(str(option['description']))}"
+            text += f" · {_clip(str(option['description']))}"
         rows.extend([(style, "> " if i == highlight else "  "), (style, text)])
     custom = len(question["options"])
     style = _SELECTED_STYLE if custom == highlight else _ROW_STYLE

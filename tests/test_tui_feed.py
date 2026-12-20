@@ -31,8 +31,15 @@ def make_feed(theme, collapse_thinking=True, force_terminal=False):
 def test_user_message(theme):
     feed, out = make_feed(theme)
     feed.user_message("fix the bug")
-    # Verbatim echo with the prompt marker: no timestamp, no suffix.
-    assert out.getvalue().strip() == "> fix the bug"
+    # Verbatim echo after a blank line: no timestamp, no suffix.
+    assert out.getvalue() == "\n> fix the bug\n"
+
+
+def test_user_message_is_accent_bold(theme, monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    feed, out = make_feed(theme, force_terminal=True)
+    feed.user_message("hi")
+    assert "\x1b[1;38;2;167;139;250m> hi" in out.getvalue()
 
 
 # -- logbook stamps ------------------------------------------------------------
@@ -58,31 +65,27 @@ def test_lines_carry_timestamps(theme):
     # tool call, tool result, info, error, turn stats (not the verbatim echo)
     assert len(stamped) == 5
     assert all(len(ln) >= 10 and ln[1:3].isdigit() and ln[3] == ":" for ln in stamped)
-    assert not lines[0].startswith("[")
+    assert not any(ln.startswith("[") for ln in lines[:2])
 
 
-def test_metrics_suffix_on_action_lines(theme):
-    """Live ctx/cost stays on every action line: spend is always visible."""
+def test_tool_lines_carry_no_metrics_suffix(theme):
+    """Live ctx/cost lives in the statusline, not on every tool line."""
     feed, out = make_feed(theme)
-    feed.metrics = lambda: (12_300, 200_000, 0.0412)
-    feed.user_message("hi")  # verbatim: no metrics suffix on the input echo
     feed.tool_call("bash", "ls")
     feed.tool_result("bash", "ok")
+    feed.tool_result("bash", "bad", is_error=True)
     rendered = out.getvalue()
-    assert rendered.count("ctx 12.3k/200.0k · $0.0412") == 2
-
-
-def test_llm_call_logged(theme):
-    feed, out = make_feed(theme)
-    feed.metrics = lambda: (12_300, 200_000, 0.0412)
-    feed.llm_call("openai/gpt-5", 2)
-    rendered = out.getvalue()
-    assert "→ openai/gpt-5 (round 2)" in rendered
-    # the call line is bare: no ctx/cost suffix (that belongs to the response)
     assert "ctx" not in rendered and "$" not in rendered
-    # Logbook line: carries a timestamp.
-    line = next(ln for ln in rendered.splitlines() if "→ openai/gpt-5" in ln)
-    assert line.startswith("[") and line[1:3].isdigit() and line[3] == ":"
+
+
+def test_timestamp_is_dimmed(theme, monkeypatch):
+    """The stamp is muted even when the line body has its own color."""
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    feed, out = make_feed(theme, force_terminal=True)
+    feed.error("kaput")
+    rendered = out.getvalue()
+    assert rendered.startswith("\x1b[38;2;138;128;163m[")
+    assert "\x1b[38;2;240;100;126m✗ kaput" in rendered
 
 
 def test_llm_response_logged(theme):
@@ -161,7 +164,7 @@ def test_thinking_collapsed_one_liner(theme):
     feed.stream_token("answer")
     feed.stream_end()
     rendered = out.getvalue()
-    assert "▸ thinking (3 tokens)" in rendered
+    assert "▸ thinking (~3 tokens)" in rendered
     assert "hmm" not in rendered
     assert "answer" in rendered
 
@@ -182,7 +185,7 @@ def test_thinking_only_stream(theme):
     feed.stream_start()
     feed.stream_token("hmm", thinking=True)
     feed.stream_end()
-    assert "▸ thinking (1 tokens)" in out.getvalue()
+    assert "▸ thinking (~1 tokens)" in out.getvalue()
 
 
 def test_tool_call(theme):
@@ -215,6 +218,22 @@ def test_tool_result_single_line_summary(theme):
     feed.tool_result("bash", "a\nb\nc")
     rendered = out.getvalue()
     assert "✔ bash · a (+2 lines)" in rendered
+
+
+def test_tool_result_uses_tool_summary(theme):
+    feed, out = make_feed(theme)
+    feed.tool_result(
+        "edit", "edited /abs/src/f.py (fuzzy engine)\n## Diagnostics\nE1", summary="src/f.py +3 -1"
+    )
+    assert "✔ edit · src/f.py +3 -1 (+2 lines)" in out.getvalue()
+
+
+def test_tool_result_error_body_is_muted(theme, monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    feed, out = make_feed(theme, force_terminal=True)
+    feed.tool_result("bash", "boom", is_error=True)
+    rendered = out.getvalue()
+    assert "\x1b[38;2;240;100;126m✗ bash\x1b[0m\n\x1b[38;2;138;128;163mboom" in rendered
 
 
 def test_tool_result_error_keeps_head(theme):

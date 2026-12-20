@@ -67,7 +67,7 @@ async def pick_session(
     """
     sessions = folder_sessions(store, cwd)
     if not sessions:
-        print(f"no sessions for {cwd} — start one without -r")
+        print(f"no sessions for {cwd} · start one without -r")
         return None
     print(f"sessions in {cwd}:")
     for i, meta in enumerate(sessions, 1):

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from lecode.memory.facts import Fact, FactStore
+from lecode.session.model import EventRecord
 from lecode.session.storage import SessionStore, SourceRef
 
 MAX_RECALL_BYTES = 16384
@@ -125,7 +126,8 @@ class RecallContext:
             events = [
                 r
                 for r in self._sessions.read_records(session)
-                if getattr(r, "kind", None) == "memory_usage"
+                if isinstance(r, EventRecord)
+                and r.kind == "memory_usage"
                 and r.data.get("purpose") == "learning"
             ]
             if events:

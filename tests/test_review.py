@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 from tests.fakes import FakeProvider, sample_catalog
-from tests.test_tui_app import make_app
+from tests.tui_helpers import make_app
 
 from lecode.agent.review import review, user_request
 from lecode.agent.runner import AgentRunner, Done, Review

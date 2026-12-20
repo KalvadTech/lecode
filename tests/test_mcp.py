@@ -424,7 +424,7 @@ async def test_oauth_on_stdio_fails_clearly():
 @pytest.fixture
 async def app_with_mcp(tmp_path, monkeypatch):
     """A TUI app double with a connected mock-backed MCP manager installed."""
-    from tests.test_tui_app import make_app
+    from tests.tui_helpers import make_app
 
     app, _, out = make_app(tmp_path, monkeypatch, [])
     manager = McpManager(mcp_config())
@@ -442,7 +442,7 @@ async def test_mcp_status_command(app_with_mcp):
 
 
 async def test_mcp_status_shows_failed_server(tmp_path, monkeypatch):
-    from tests.test_tui_app import make_app
+    from tests.tui_helpers import make_app
 
     app, _, out = make_app(tmp_path, monkeypatch, [])
     config = Config()
@@ -520,7 +520,7 @@ async def test_mcp_logout_without_oauth(app_with_mcp):
 
 
 async def test_mcp_command_without_servers(tmp_path, monkeypatch):
-    from tests.test_tui_app import make_app
+    from tests.tui_helpers import make_app
 
     app, _, out = make_app(tmp_path, monkeypatch, [])
     await app.handle_command("/mcp")

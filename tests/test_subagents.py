@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from prompt_toolkit.formatted_text import to_formatted_text
 from tests.fakes import FakeProvider
-from tests.test_tui_app import make_app, make_blocking_app, wait_for
+from tests.tui_helpers import make_app, make_blocking_app, wait_for
 
 from lecode.agent.builder import build_runtime
 from lecode.agent.runner import AgentRunner, ToolResult
@@ -40,6 +40,18 @@ def make_runtime(tmp_path, monkeypatch, provider, config=None):
     runtime = build_runtime(config, tmp_path)
     runtime.ctx.extras["provider"] = provider
     return runtime
+
+
+def make_session_runtime(tmp_path, monkeypatch, provider):
+    """A runtime bound to a new ``agent-run`` session, with the provider seam."""
+    monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("LECODE_SKILLS_DIR", str(tmp_path / "global-skills"))
+    store = SessionStore(config_dir=tmp_path / "cfg")
+    monkeypatch.chdir(tmp_path)
+    session = store.create("agent-run", tmp_path)
+    runtime = build_runtime(Config(), tmp_path, session=session, store=store)
+    runtime.ctx.extras["provider"] = provider
+    return runtime, store, session
 
 
 async def _scripted_stream(entry):
@@ -219,13 +231,7 @@ async def test_completed_run_persists_activity_trail(tmp_path, monkeypatch):
             {"text": "read it"},
         ]
     )
-    monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("LECODE_SKILLS_DIR", str(tmp_path / "global-skills"))
-    store = SessionStore(config_dir=tmp_path / "cfg")
-    monkeypatch.chdir(tmp_path)
-    session = store.create("agent-run", tmp_path)
-    runtime = build_runtime(Config(), tmp_path, session=session, store=store)
-    runtime.ctx.extras["provider"] = provider
+    runtime, store, session = make_session_runtime(tmp_path, monkeypatch, provider)
     (tmp_path / "note.txt").write_text("hello trail", encoding="utf-8")
 
     outcome = await run_subagent(
@@ -254,13 +260,7 @@ async def test_completed_run_persists_activity_trail(tmp_path, monkeypatch):
 
 async def test_cancelled_run_persists_cancelled_status(tmp_path, monkeypatch):
     provider = BlockingChildProvider({"text": "unused"})
-    monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("LECODE_SKILLS_DIR", str(tmp_path / "global-skills"))
-    store = SessionStore(config_dir=tmp_path / "cfg")
-    monkeypatch.chdir(tmp_path)
-    session = store.create("agent-run", tmp_path)
-    runtime = build_runtime(Config(), tmp_path, session=session, store=store)
-    runtime.ctx.extras["provider"] = provider
+    runtime, store, session = make_session_runtime(tmp_path, monkeypatch, provider)
 
     task = asyncio.ensure_future(
         run_subagent(
@@ -285,13 +285,7 @@ async def test_cancelled_run_persists_cancelled_status(tmp_path, monkeypatch):
 
 async def test_failed_run_persists_error_status(tmp_path, monkeypatch):
     monkeypatch.setattr(subagents, "SUBAGENT_TIMEOUT_S", 0.05)
-    monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("LECODE_SKILLS_DIR", str(tmp_path / "global-skills"))
-    store = SessionStore(config_dir=tmp_path / "cfg")
-    monkeypatch.chdir(tmp_path)
-    session = store.create("agent-run", tmp_path)
-    runtime = build_runtime(Config(), tmp_path, session=session, store=store)
-    runtime.ctx.extras["provider"] = NeverProvider()
+    runtime, store, session = make_session_runtime(tmp_path, monkeypatch, NeverProvider())
 
     with pytest.raises(SubagentError, match="timed out"):
         await run_subagent(
@@ -713,13 +707,7 @@ async def test_task_result_event_carries_run_id_metadata(tmp_path, monkeypatch):
             {"text": "parent final"},
         ]
     )
-    monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("LECODE_SKILLS_DIR", str(tmp_path / "global-skills"))
-    store = SessionStore(config_dir=tmp_path / "cfg")
-    monkeypatch.chdir(tmp_path)
-    session = store.create("agent-run", tmp_path)
-    runtime = build_runtime(Config(), tmp_path, session=session, store=store)
-    runtime.ctx.extras["provider"] = provider
+    runtime, _, session = make_session_runtime(tmp_path, monkeypatch, provider)
     events: list[Any] = []
     runner = AgentRunner(provider, runtime.registry, runtime.ctx)
     await runner.run([{"role": "user", "content": "go"}], on_event=events.append)

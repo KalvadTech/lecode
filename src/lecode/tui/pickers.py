@@ -151,7 +151,7 @@ class TriggerCompleter(Completer):
                     f"@{name} ",
                     start_position=-word_len,
                     display=name,
-                    display_meta=f"agent — {agent.description}",
+                    display_meta=f"agent · {agent.description}",
                 )
             files = _ranked(token, [(path, path) for path in await self._lister.files()])
             for path, _ in files[:FILE_COMPLETION_LIMIT]:

@@ -19,7 +19,7 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import IO, Any
 
 from lecode.agent.tools.base import Tool, ToolContext, ToolResult
 from lecode.extras.proc import ProcResult
@@ -51,10 +51,10 @@ async def _run_shell(
     max_bytes: int,
     *,
     shell: str | None = None,
-    on_chunk: Callable[[bytes], None] | None = None,
+    on_chunk: Callable[[bytes], object] | None = None,
     proc_slot: dict[str, Any] | None = None,
-) -> tuple[bytes, int, bool, bool]:
-    """Run a shell command; returns (output, exit_code, timed_out, idle_killed).
+) -> tuple[bytes, int, bool, bool, bool]:
+    """Run a shell command; see the return tuple described below.
 
     ``shell`` overrides the executable; the default is the user's shell
     (:func:`lecode.extras.shell.user_shell`). ``on_chunk`` (background tasks)
@@ -62,6 +62,9 @@ async def _run_shell(
     ``max_bytes`` (the tail), since the caller streams the full output
     elsewhere. ``proc_slot`` receives the spawned process under ``"proc"`` so
     the caller can signal it.
+
+    Returns ``(output, exit_code, timed_out, idle_killed, interrupted)``;
+    on cancellation the partial output is returned instead of raising.
     """
     proc = await asyncio.create_subprocess_exec(
         shell or user_shell(),
@@ -75,10 +78,12 @@ async def _run_shell(
     )
     if proc_slot is not None:
         proc_slot["proc"] = proc
+    stdout = proc.stdout
+    assert stdout is not None
     buffer = bytearray()
     deadline = time.monotonic() + timeout
     idle_deadline = time.monotonic() + idle_timeout
-    timed_out = idle_killed = aborted = False
+    timed_out = idle_killed = aborted = interrupted = False
 
     try:
         while True:
@@ -88,7 +93,7 @@ async def _run_shell(
                 idle_killed = not timed_out
                 break
             try:
-                chunk = await asyncio.wait_for(proc.stdout.read(65536), timeout=wait)
+                chunk = await asyncio.wait_for(stdout.read(65536), timeout=wait)
             except TimeoutError:
                 timed_out = time.monotonic() >= deadline
                 idle_killed = not timed_out
@@ -101,11 +106,14 @@ async def _run_shell(
                 if len(buffer) > max_bytes:
                     del buffer[: len(buffer) - max_bytes]
             idle_deadline = time.monotonic() + idle_timeout
+    except asyncio.CancelledError:
+        # User interrupt: keep whatever was printed so far (partial result).
+        interrupted = True
     except BaseException:
         aborted = True
         raise
     finally:
-        if aborted or timed_out or idle_killed:
+        if aborted or interrupted or timed_out or idle_killed:
             _kill_tree(proc)
             with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                 async with asyncio.timeout(5.0):
@@ -114,17 +122,17 @@ async def _run_shell(
                         await asyncio.sleep(0.01)
                     # Catch children spawned while the first signal killed the shell.
                     _kill_tree(proc)
-                    while await proc.stdout.read(65536):
+                    while await stdout.read(65536):
                         pass
                     await proc.wait()
 
-    with contextlib.suppress(TimeoutError):
+    with contextlib.suppress(TimeoutError, asyncio.CancelledError):
         await asyncio.wait_for(proc.wait(), timeout=5.0)
     exit_code = proc.returncode if proc.returncode is not None else -1
-    return bytes(buffer), exit_code, timed_out, idle_killed
+    return bytes(buffer), exit_code, timed_out, idle_killed, interrupted
 
 
-def _save_overflow(output: BinaryIO) -> tuple[Path, str, str]:
+def _save_overflow(output: IO[bytes]) -> tuple[Path, str, str]:
     from lecode.config.loader import config_dir
 
     overflow_dir = config_dir() / "overflow"
@@ -209,7 +217,7 @@ class BashTool(Tool):
             return ToolResult(f"background task {record.id} started: {command}")
         try:
             with tempfile.SpooledTemporaryFile(max_size=MAX_OUTPUT_BYTES) as output:
-                _, exit_code, timed_out, idle_killed = await _run_shell(
+                _, exit_code, timed_out, idle_killed, interrupted = await _run_shell(
                     command,
                     ctx.cwd,
                     timeout,
@@ -233,16 +241,18 @@ class BashTool(Tool):
             return ToolResult(f"error: {e}", is_error=True)
 
         notes: list[str] = []
+        if interrupted:
+            notes.append("interrupted, partial output")
         if timed_out:
             notes.append(f"timed out after {timeout}s")
         if idle_killed:
             notes.append(f"killed: no output for {idle}s")
-        if exit_code != 0:
+        if exit_code != 0 and not interrupted:
             notes.append(f"exit code {exit_code}")
         suffix = f"\n[{'; '.join(notes)}]" if notes else ""
         return ToolResult(
             (text.rstrip("\n") or "(no output)") + suffix,
-            is_error=timed_out or idle_killed or exit_code != 0,
+            is_error=interrupted or timed_out or idle_killed or exit_code != 0,
             metadata={
                 "proc_result": ProcResult(
                     exit_code=exit_code,

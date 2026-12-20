@@ -25,7 +25,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -375,7 +375,7 @@ class WorktreeManager:
         return info, data
 
     @asynccontextmanager
-    async def _worker_lock(self, name: str) -> AsyncIterator[tuple[WorktreeInfo, dict[str, Any]]]:
+    async def _worker_lock(self, name: str) -> AsyncGenerator[tuple[WorktreeInfo, dict[str, Any]]]:
         """One stable inode per canonical repository + destination branch.
 
         Nonblocking flock also serializes separate opens within this process.
@@ -544,7 +544,8 @@ class WorktreeManager:
                 else:
                     base = await self._commit(data["base_commit"], cwd=self.repo_root)
                     await self._git("worktree", "add", "-b", info.branch, str(info.path), base)
-                data = {**data, "checkout_identity": self._identity(info.path)}
+                identity: Any = self._identity(info.path)
+                data = {**data, "checkout_identity": identity}
                 self.write_sidecar(name, data)
             await self._checkout(
                 info.path,

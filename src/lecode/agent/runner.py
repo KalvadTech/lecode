@@ -13,9 +13,9 @@ returned no text and no tool calls three nudges in a row), ``"max_turns"``,
 Provider errors propagate after an ``Error`` event; cancellation propagates
 after partial state is persisted.
 
-The provider seam is duck-typed: anything with ``stream_chat(messages, model,
-tools=...)`` works (:class:`~lecode.providers.openai_compat.ChatClient` and
-the test ``FakeProvider`` both qualify).
+The provider seam is :class:`~lecode.providers.types.ChatProvider`:
+:class:`~lecode.providers.openai_compat.ChatClient` and the test
+``FakeProvider`` both qualify.
 """
 
 from __future__ import annotations
@@ -23,9 +23,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from lecode.agent.review import review, user_request
 from lecode.agent.tools.base import ToolContext, ToolRegistry
@@ -38,11 +38,13 @@ from lecode.providers.openai_compat import ProviderError
 from lecode.providers.retry import retry_async
 from lecode.providers.types import (
     ChatMessage,
+    ChatProvider,
     CompletedMessage,
     ReasoningDelta,
     StreamEvent,
     TokenDelta,
     ToolCallDelta,
+    ToolCallDict,
     Usage,
 )
 from lecode.providers.types import (
@@ -55,6 +57,9 @@ from lecode.session.compaction import (
     request_size,
 )
 from lecode.telemetry import capture_exception, record_turn
+
+if TYPE_CHECKING:
+    from lecode.session.storage import Session, SessionStore
 
 # -- runner events (the plan's taxonomy) --------------------------------------
 
@@ -187,7 +192,7 @@ AgentEvent = (
 OnEvent = Callable[[AgentEvent], Any]
 
 
-def _prompt_chars(history: list[dict[str, Any]]) -> int:
+def _prompt_chars(history: Sequence[Mapping[str, Any]]) -> int:
     """Text characters in the prompt about to be sent (system + history)."""
     total = 0
     for message in history:
@@ -279,17 +284,37 @@ def _usage_availability(usage: dict[str, Any] | None, cost_known: bool) -> dict[
     }
 
 
+@dataclass
+class _RunState:
+    """Mutable counters and outcome of one :meth:`AgentRunner.run` call."""
+
+    started_at: float
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    usage_incomplete: bool = False
+    unknown_usage_calls: int = 0
+    context_tokens: int = 0
+    turns: int = 0
+    tool_calls: int = 0
+    empty_retries: int = 0
+    final_text: str = ""
+    continuing: bool = False
+    stop_reason: str = "done"
+    review: str | None = None
+
+
 class AgentRunner:
     """Multi-turn streaming loop over a provider + tool registry."""
 
     def __init__(
         self,
-        provider: Any,
+        provider: ChatProvider,
         registry: ToolRegistry,
         ctx: ToolContext,
         *,
-        session: Any | None = None,
-        store: Any | None = None,
+        session: Session | None = None,
+        store: SessionStore | None = None,
         config: Config | None = None,
         steer_queue: asyncio.Queue[Any] | None = None,
         input_queue: asyncio.Queue[Any] | None = None,
@@ -320,13 +345,55 @@ class AgentRunner:
 
     async def run(
         self,
-        messages: list[ChatMessage],
+        messages: Sequence[Mapping[str, Any]],
         on_event: OnEvent | None = None,
         *,
         expected_generation: int | None = None,
     ) -> RunResult:
         """Run the loop from ``messages`` until done, empty, or max turns."""
-        history: list[ChatMessage] = list(messages)
+        history = await self._prepare_history(messages, on_event)
+        state = _RunState(started_at=time.monotonic())
+        try:
+            await self._loop(history, on_event, state, expected_generation)
+        except ContextPaused as exc:
+            state.final_text = ""
+            state.stop_reason = "context_overflow"
+            await self._emit(on_event, Error(message=str(exc)))
+        except CostLimitError as exc:
+            self._persist_partial(history)
+            state.stop_reason = "cost_limit"
+            state.final_text = ""
+            await self._emit(on_event, Error(message=str(exc)))
+        except asyncio.CancelledError, ProviderError:
+            self._persist_partial(history)
+            raise
+
+        budgeted = isinstance(self.provider, BudgetedProvider)
+        if budgeted and self.provider.error is not None:
+            state.stop_reason = "cost_limit"
+        if not budgeted:
+            await self._finish(on_event, state)
+        if self.memory_generation() != self._request_generation:
+            state.final_text = ""
+            state.stop_reason = "context_overflow"
+        await self._review(messages, on_event, state)
+        if self.memory_generation() != self._request_generation:
+            state.final_text = ""
+            state.review = None
+            state.stop_reason = "context_overflow"
+        if budgeted:
+            if self.provider.error is not None:
+                state.stop_reason = "cost_limit"
+            await self._finish(on_event, state)
+        return self._result(state)
+
+    # -- run steps -------------------------------------------------------------
+
+    async def _prepare_history(
+        self, messages: Sequence[Mapping[str, Any]], on_event: OnEvent | None
+    ) -> list[ChatMessage]:
+        """Copy ``messages``, publish them, and fold in work finished between runs."""
+        history = list(cast(Sequence[ChatMessage], messages))
         if self._refresh_prompt is not None and self.store is not None and self.session is not None:
             replay = self.store.load_for_model(self.session)
             if replay and replay[0].get("role") == "system" and history[:1] == replay[:1]:
@@ -340,328 +407,333 @@ class AgentRunner:
         # Background tasks finished between runs surface at the start.
         await self._drain_background(history, on_event)
         await self._consume_workers(history, on_event)
-        input_tokens = 0
-        output_tokens = 0
-        cost_usd = 0.0
-        usage_incomplete = False
-        unknown_usage_calls = 0
+        return history
 
-        def memory_usage(usage: dict | None) -> None:
-            nonlocal input_tokens, output_tokens, cost_usd, usage_incomplete, unknown_usage_calls
-            if usage is None:
-                unknown_usage_calls += 1
-                usage_incomplete = True
-            else:
-                call_usage = self._usage_cost(self.model, usage)
-                input_tokens += call_usage.input_tokens
-                output_tokens += call_usage.output_tokens
-                cost_usd += call_usage.cost_usd
-                usage_incomplete |= call_usage.incomplete
+    async def _loop(
+        self,
+        history: list[ChatMessage],
+        on_event: OnEvent | None,
+        state: _RunState,
+        expected_generation: int | None,
+    ) -> None:
+        """Model/tool rounds until a stop reason is set on ``state``."""
+        max_turns = self.config.agent.max_turns
+        self._sync_memory(
+            history,
+            force=self.memory_generation() > 0,
+            expected_generation=expected_generation,
+            fresh_request=history[-1] if history and history[-1].get("role") == "user" else None,
+        )
+        self._request_generation = self._seen_generation
+        while True:
+            if state.turns >= max_turns:
+                state.stop_reason = "max_turns"
+                return
+            if state.turns > 0:
+                await self._drain_queues(history, on_event)
+                await self._consume_workers(history, on_event)
+                if self.config.agent.turn_cooldown_ms > 0:
+                    await asyncio.sleep(self.config.agent.turn_cooldown_ms / 1000)
 
-        context_tokens = 0
-        turns = 0
-        tool_calls = 0
-        started_at = time.monotonic()
-        empty_retries = 0
+            self._sync_memory(history, expected_generation=expected_generation)
+            self._refresh_system(history)
+            specs = self.registry.openai_tool_specs() or None
+            if not await self._fit_context(history, on_event, specs, state):
+                state.stop_reason = "context_overflow"
+                return
+            completed = await self._model_turn(history, on_event, specs, state)
+            if not await self._handle_reply(history, on_event, completed, state, max_turns):
+                return
+
+    async def _fit_context(
+        self,
+        history: list[ChatMessage],
+        on_event: OnEvent | None,
+        specs: list[dict[str, Any]] | None,
+        state: _RunState,
+    ) -> bool:
+        """Compact until the request fits; ``False`` (after an error event) if it cannot."""
+        window, headroom = context_limits(self.model, self.config, self._catalog)
+        estimated = estimate_request(history, specs, bytes_per_token=self._bytes_per_token)
+        while await self._maybe_compact(
+            history,
+            on_event,
+            estimated,
+            state.turns,
+            lambda usage: self._record_memory_usage(state, usage),
+        ):
+            updated = estimate_request(history, specs, bytes_per_token=self._bytes_per_token)
+            if updated >= estimated:
+                estimated = updated
+                break
+            estimated = updated
+        if estimated + headroom > window:
+            await self._emit(
+                on_event,
+                Error(
+                    message=(
+                        "Context cannot safely fit the current model's input "
+                        "and output budget; paused."
+                    )
+                ),
+            )
+            return False
+        return True
+
+    def _record_memory_usage(self, state: _RunState, usage: dict | None) -> None:
+        """Account a compaction/memory model call made during the run."""
+        if usage is None:
+            state.unknown_usage_calls += 1
+            state.usage_incomplete = True
+        else:
+            call_usage = self._usage_cost(self.model, usage)
+            state.input_tokens += call_usage.input_tokens
+            state.output_tokens += call_usage.output_tokens
+            state.cost_usd += call_usage.cost_usd
+            state.usage_incomplete |= call_usage.incomplete
+
+    async def _model_turn(
+        self,
+        history: list[ChatMessage],
+        on_event: OnEvent | None,
+        specs: list[dict[str, Any]] | None,
+        state: _RunState,
+    ) -> CompletedMessage:
+        """One model call: stream, account usage, persist the assistant message."""
 
         async def account_partial_usage(event: AgentEvent) -> None:
-            nonlocal input_tokens, output_tokens, cost_usd, usage_incomplete
             if isinstance(event, LlmResponse) and not event.completed:
-                input_tokens += event.input_tokens
-                output_tokens += event.output_tokens
-                cost_usd += event.cost_usd
-                usage_incomplete = True
-                event = replace(event, turn=turns + 1)
+                state.input_tokens += event.input_tokens
+                state.output_tokens += event.output_tokens
+                state.cost_usd += event.cost_usd
+                state.usage_incomplete = True
+                event = replace(event, turn=state.turns + 1)
             await self._emit(on_event, event)
 
-        final_text = ""
-        continuing = False
-        stop_reason = "done"
-        max_turns = self.config.agent.max_turns
+        self._partial = None
+        self._request_generation = self._seen_generation
+        prompt_chars = _prompt_chars(history)
+        source_version = (
+            self.store.source_version(self.session, include_worker_events=False)
+            if self.store is not None and self.session is not None
+            else None
+        )
+        await self._emit(on_event, LlmCall(model=self.model, turn=state.turns + 1))
+        call_started_at = time.monotonic()
+        completed = await self._stream_turn(history, account_partial_usage, source_version)
+        call_elapsed_s = time.monotonic() - call_started_at
+        state.turns += 1
 
-        try:
-            self._sync_memory(
-                history,
-                force=self.memory_generation() > 0,
-                expected_generation=expected_generation,
-                fresh_request=messages[-1]
-                if messages and messages[-1].get("role") == "user"
-                else None,
+        call_usage = self._turn_cost(completed)
+        state.usage_incomplete |= call_usage.incomplete
+        if call_usage.input_tokens:
+            self._bytes_per_token = min(
+                self._bytes_per_token,
+                request_size(history, specs) / call_usage.input_tokens,
             )
-            self._request_generation = self._seen_generation
-            while True:
-                if turns >= max_turns:
-                    stop_reason = "max_turns"
-                    break
-                if turns > 0:
-                    await self._drain_queues(history, on_event)
-                    await self._consume_workers(history, on_event)
-                    if self.config.agent.turn_cooldown_ms > 0:
-                        await asyncio.sleep(self.config.agent.turn_cooldown_ms / 1000)
+        self._check_generation()
+        if (
+            self.store is not None
+            and self.session is not None
+            and self.store.source_version(self.session, include_worker_events=False)
+            != source_version
+        ):
+            raise ContextPaused("Session sources changed during the request; response discarded.")
+        await self._emit(
+            on_event,
+            LlmResponse(
+                model=self.model,
+                turn=state.turns,
+                input_tokens=call_usage.input_tokens,
+                output_tokens=call_usage.output_tokens,
+                cost_usd=call_usage.cost_usd,
+                prompt_chars=prompt_chars,
+                usage_incomplete=call_usage.incomplete,
+                elapsed_s=call_elapsed_s,
+                **_usage_availability(completed.usage, call_usage.cost_known),
+            ),
+        )
+        state.input_tokens += call_usage.input_tokens
+        state.output_tokens += call_usage.output_tokens
+        state.cost_usd += call_usage.cost_usd
+        state.context_tokens = call_usage.input_tokens or state.context_tokens
+        history.append(completed.as_message())
+        self._persist_assistant(completed, call_usage)
+        return completed
 
-                self._sync_memory(history, expected_generation=expected_generation)
-                self._refresh_system(history)
-                specs = self.registry.openai_tool_specs() or None
-                window, headroom = context_limits(self.model, self.config, self._catalog)
-                estimated = estimate_request(history, specs, bytes_per_token=self._bytes_per_token)
-                while await self._maybe_compact(history, on_event, estimated, turns, memory_usage):
-                    updated = estimate_request(
-                        history, specs, bytes_per_token=self._bytes_per_token
-                    )
-                    if updated >= estimated:
-                        estimated = updated
-                        break
-                    estimated = updated
-                if estimated + headroom > window:
-                    await self._emit(
-                        on_event,
-                        Error(
-                            message=(
-                                "Context cannot safely fit the current model's input "
-                                "and output budget; paused."
-                            )
-                        ),
-                    )
-                    stop_reason = "context_overflow"
-                    break
+    async def _handle_reply(
+        self,
+        history: list[ChatMessage],
+        on_event: OnEvent | None,
+        completed: CompletedMessage,
+        state: _RunState,
+        max_turns: int,
+    ) -> bool:
+        """Act on one model reply; ``True`` to run another turn."""
+        if completed.tool_calls:
+            state.final_text = ""
+            state.continuing = False
+            results = await self._run_tools(completed, on_event)
+            state.tool_calls += len(results)
+            history.extend(results)
+            return True
 
-                self._partial = None
-                self._request_generation = self._seen_generation
-                prompt_chars = _prompt_chars(history)
-                source_version = (
-                    self.store.source_version(self.session, include_worker_events=False)
-                    if self.store is not None and self.session is not None
-                    else None
+        if not completed.content:
+            state.empty_retries += 1
+            if state.empty_retries > EMPTY_NUDGE_LIMIT:
+                state.stop_reason = "empty"
+                return False
+            history.append({"role": "system", "content": EMPTY_NUDGE})
+            return True
+
+        state.empty_retries = 0
+        if completed.finish_reason in LENGTH_FINISH_REASONS:
+            state.final_text += completed.content
+            history.append({"role": "user", "content": CONTINUE_PROMPT})
+            state.continuing = True
+            return True
+        state.final_text = (state.final_text if state.continuing else "") + completed.content
+        if state.turns >= max_turns and self._work_pending():
+            state.stop_reason = "max_turns"
+            return False
+        if state.turns < max_turns and await self._consume_workers(
+            history, on_event, completing=True
+        ):
+            return True
+        state.stop_reason = "done"
+        return False
+
+    def _work_pending(self) -> bool:
+        """Workers, notifications, questions, or queued input still need a turn."""
+        manager = self.ctx.extras.get("workers")
+        if manager is None:
+            return False
+        worker_id = self.ctx.extras.get("worker_id")
+        return bool(
+            any(w.is_active for w in manager.descendants(worker_id))
+            or manager.pending_notifications(worker_id)
+            or (
+                worker_id is not None
+                and (manager.pending(worker_id) or manager.questions(worker_id))
+            )
+            or any(q is not None and not q.empty() for q in (self.steer_queue, self.input_queue))
+        )
+
+    async def _finish(self, on_event: OnEvent | None, state: _RunState) -> None:
+        """Record a non-done stop, emit ``Done``, and fire the Stop hook."""
+        stop_reason = state.stop_reason
+        if stop_reason != "done":
+            manager = self.ctx.extras.get("workers")
+            message = (
+                manager.stop_message(self.ctx.extras.get("worker_id"), stop_reason)
+                if manager is not None
+                else f"Run stopped: {stop_reason}."
+            )
+            if self.session is not None and self.store is not None:
+                self.store.append_event(
+                    self.session,
+                    "run_stopped",
+                    {
+                        "reason": stop_reason,
+                        "message": message,
+                    },
                 )
-                await self._emit(on_event, LlmCall(model=self.model, turn=turns + 1))
-                call_started_at = time.monotonic()
-                completed = await self._stream_turn(history, account_partial_usage, source_version)
-                call_elapsed_s = time.monotonic() - call_started_at
-                turns += 1
+            await self._emit(on_event, Error(message))
+        await self._emit(on_event, Done(stop_reason=stop_reason, turns=state.turns))
+        hooks = self.ctx.extras.get("hooks")
+        if hooks is not None and hooks.handlers.get(STOP):
+            await hooks.fire(STOP, reason=stop_reason)
 
-                call_usage = self._turn_cost(completed)
-                usage_incomplete |= call_usage.incomplete
-                if call_usage.input_tokens:
-                    self._bytes_per_token = min(
-                        self._bytes_per_token,
-                        request_size(history, specs) / call_usage.input_tokens,
-                    )
-                self._check_generation()
-                if (
-                    self.store is not None
-                    and self.session is not None
-                    and self.store.source_version(self.session, include_worker_events=False)
-                    != source_version
-                ):
-                    raise ContextPaused(
-                        "Session sources changed during the request; response discarded."
-                    )
-                await self._emit(
-                    on_event,
-                    LlmResponse(
-                        model=self.model,
-                        turn=turns,
-                        input_tokens=call_usage.input_tokens,
-                        output_tokens=call_usage.output_tokens,
-                        cost_usd=call_usage.cost_usd,
-                        prompt_chars=prompt_chars,
-                        usage_incomplete=call_usage.incomplete,
-                        elapsed_s=call_elapsed_s,
-                        **_usage_availability(completed.usage, call_usage.cost_known),
-                    ),
-                )
-                input_tokens += call_usage.input_tokens
-                output_tokens += call_usage.output_tokens
-                cost_usd += call_usage.cost_usd
-                context_tokens = call_usage.input_tokens or context_tokens
-                history.append(completed.as_message())
-                self._persist_assistant(completed, call_usage)
-
-                if completed.tool_calls:
-                    final_text = ""
-                    continuing = False
-                    results = await self._run_tools(completed, on_event)
-                    tool_calls += len(results)
-                    history.extend(results)
-                    continue
-
-                if not completed.content:
-                    empty_retries += 1
-                    if empty_retries > EMPTY_NUDGE_LIMIT:
-                        stop_reason = "empty"
-                        break
-                    history.append({"role": "system", "content": EMPTY_NUDGE})
-                    continue
-
-                empty_retries = 0
-                if completed.finish_reason in LENGTH_FINISH_REASONS:
-                    final_text += completed.content
-                    history.append({"role": "user", "content": CONTINUE_PROMPT})
-                    continuing = True
-                    continue
-                final_text = (final_text if continuing else "") + completed.content
-                manager = self.ctx.extras.get("workers")
-                worker_id = self.ctx.extras.get("worker_id")
-                if (
-                    turns >= max_turns
-                    and manager is not None
-                    and (
-                        any(w.is_active for w in manager.descendants(worker_id))
-                        or manager.pending_notifications(worker_id)
-                        or (
-                            worker_id is not None
-                            and (manager.pending(worker_id) or manager.questions(worker_id))
-                        )
-                        or any(
-                            q is not None and not q.empty()
-                            for q in (self.steer_queue, self.input_queue)
-                        )
-                    )
-                ):
-                    stop_reason = "max_turns"
-                    break
-                if turns < max_turns and await self._consume_workers(
-                    history, on_event, completing=True
-                ):
-                    continue
-                stop_reason = "done"
-                break
-        except ContextPaused as exc:
-            final_text = ""
-            stop_reason = "context_overflow"
-            await self._emit(on_event, Error(message=str(exc)))
-        except CostLimitError as exc:
-            self._persist_partial(history)
-            stop_reason = "cost_limit"
-            final_text = ""
-            await self._emit(on_event, Error(message=str(exc)))
-        except asyncio.CancelledError, ProviderError:
-            self._persist_partial(history)
-            raise
-
-        async def finish() -> None:
-            if stop_reason != "done":
-                manager = self.ctx.extras.get("workers")
-                message = (
-                    manager.stop_message(self.ctx.extras.get("worker_id"), stop_reason)
-                    if manager is not None
-                    else f"Run stopped: {stop_reason}."
-                )
-                if self.session is not None and self.store is not None:
-                    self.store.append_event(
-                        self.session,
-                        "run_stopped",
-                        {
-                            "reason": stop_reason,
-                            "message": message,
-                        },
-                    )
-                await self._emit(on_event, Error(message))
-            await self._emit(on_event, Done(stop_reason=stop_reason, turns=turns))
-            hooks = self.ctx.extras.get("hooks")
-            if hooks is not None and hooks.handlers.get(STOP):
-                await hooks.fire(STOP, reason=stop_reason)
-
-        budgeted = isinstance(self.provider, BudgetedProvider)
-        if budgeted and self.provider.error is not None:
-            stop_reason = "cost_limit"
-        if not budgeted:
-            await finish()
-        if self.memory_generation() != self._request_generation:
-            final_text = ""
-            stop_reason = "context_overflow"
-
-        # Pierre mode: a second model reviews the request vs the result.
-        review_text: str | None = None
+    async def _review(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        on_event: OnEvent | None,
+        state: _RunState,
+    ) -> None:
+        """Pierre mode: a second model reviews the request vs the result."""
         pierre = self.config.pierre
-        if pierre.enabled and stop_reason == "done" and final_text:
-            review_generation = self.memory_generation()
-            review_model = pierre.model or self.model
-            recorded_review_usage = None
+        if not (pierre.enabled and state.stop_reason == "done" and state.final_text):
+            return
+        review_generation = self.memory_generation()
+        review_model = pierre.model or self.model
+        recorded_review_usage = None
 
-            def record_review_usage(usage: dict[str, Any] | None) -> None:
-                nonlocal input_tokens, output_tokens, cost_usd, usage_incomplete
-                nonlocal unknown_usage_calls, recorded_review_usage
-                call_usage = self._usage_cost(review_model, usage)
-                input_tokens += call_usage.input_tokens
-                output_tokens += call_usage.output_tokens
-                cost_usd += call_usage.cost_usd
-                usage_incomplete |= call_usage.incomplete
-                unknown_usage_calls += int(usage is None)
-                recorded_review_usage = {
-                    "input_tokens": call_usage.input_tokens,
-                    "output_tokens": call_usage.output_tokens,
-                    "cost_usd": call_usage.cost_usd,
-                    "incomplete": call_usage.incomplete,
-                    **_usage_availability(usage, call_usage.cost_known),
-                }
+        def record_review_usage(usage: dict[str, Any] | None) -> None:
+            nonlocal recorded_review_usage
+            call_usage = self._usage_cost(review_model, usage)
+            state.input_tokens += call_usage.input_tokens
+            state.output_tokens += call_usage.output_tokens
+            state.cost_usd += call_usage.cost_usd
+            state.usage_incomplete |= call_usage.incomplete
+            state.unknown_usage_calls += int(usage is None)
+            recorded_review_usage = {
+                "input_tokens": call_usage.input_tokens,
+                "output_tokens": call_usage.output_tokens,
+                "cost_usd": call_usage.cost_usd,
+                "incomplete": call_usage.incomplete,
+                **_usage_availability(usage, call_usage.cost_known),
+            }
 
-            outcome = None
-            try:
-                outcome = await review(
-                    self.provider,
-                    review_model,
-                    request=user_request(messages),
-                    response=final_text,
-                    cwd=self.ctx.cwd,
-                    on_usage=record_review_usage,
+        outcome = None
+        try:
+            outcome = await review(
+                self.provider,
+                review_model,
+                request=user_request(messages),
+                response=state.final_text,
+                cwd=self.ctx.cwd,
+                on_usage=record_review_usage,
+            )
+            if self.memory_generation() != review_generation:
+                outcome = None
+                state.final_text = ""
+                state.stop_reason = "context_overflow"
+        finally:
+            if (
+                recorded_review_usage is not None
+                and self.session is not None
+                and self.store is not None
+            ):
+                self.store.append_event(
+                    self.session,
+                    "pierre",
+                    {
+                        "model": review_model,
+                        "feedback": outcome.feedback if outcome else "",
+                        "usage": recorded_review_usage,
+                    },
                 )
-                if self.memory_generation() != review_generation:
-                    outcome = None
-                    final_text = ""
-                    stop_reason = "context_overflow"
-            finally:
-                if (
-                    recorded_review_usage is not None
-                    and self.session is not None
-                    and self.store is not None
-                ):
-                    self.store.append_event(
-                        self.session,
-                        "pierre",
-                        {
-                            "model": review_model,
-                            "feedback": outcome.feedback if outcome else "",
-                            "usage": recorded_review_usage,
-                        },
-                    )
-            if outcome is not None:
-                review_text = outcome.feedback
-                await self._emit(on_event, Review(feedback=outcome.feedback, model=outcome.model))
+        if outcome is not None:
+            state.review = outcome.feedback
+            await self._emit(on_event, Review(feedback=outcome.feedback, model=outcome.model))
 
-        if self.memory_generation() != self._request_generation:
-            final_text = ""
-            review_text = None
-            stop_reason = "context_overflow"
-        if budgeted:
-            if self.provider.error is not None:
-                stop_reason = "cost_limit"
-            await finish()
-        elapsed_s = time.monotonic() - started_at
+    def _result(self, state: _RunState) -> RunResult:
+        """Record run telemetry and build the :class:`RunResult`."""
+        elapsed_s = time.monotonic() - state.started_at
         record_turn(
             model=self.model,
-            stop_reason=stop_reason,
-            turns=turns,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cost_usd=cost_usd,
+            stop_reason=state.stop_reason,
+            turns=state.turns,
+            input_tokens=state.input_tokens,
+            output_tokens=state.output_tokens,
+            cost_usd=state.cost_usd,
             elapsed_s=elapsed_s,
         )
         return RunResult(
-            final_text=final_text,
-            turns=turns,
-            stop_reason=stop_reason,
+            final_text=state.final_text,
+            turns=state.turns,
+            stop_reason=state.stop_reason,
             usage_totals=UsageTotals(
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cost_usd=cost_usd,
-                context_tokens=context_tokens,
-                unknown_usage_calls=unknown_usage_calls,
-                usage_incomplete=usage_incomplete,
+                input_tokens=state.input_tokens,
+                output_tokens=state.output_tokens,
+                cost_usd=state.cost_usd,
+                context_tokens=state.context_tokens,
+                unknown_usage_calls=state.unknown_usage_calls,
+                usage_incomplete=state.usage_incomplete,
             ),
-            tool_calls=tool_calls,
+            tool_calls=state.tool_calls,
             elapsed_s=elapsed_s,
-            review=review_text,
+            review=state.review,
         )
 
     # -- one turn --------------------------------------------------------------
@@ -837,7 +909,7 @@ class AgentRunner:
         usage: dict[str, Any] | None,
         finish_reason: str | None,
     ) -> CompletedMessage:
-        tool_calls = [
+        tool_calls: list[ToolCallDict] = [
             {
                 "id": call["id"],
                 "type": "function",

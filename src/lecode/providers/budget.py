@@ -117,6 +117,7 @@ class BudgetedProvider:
             if aclose is not None:
                 await aclose()
         if not usage_valid:
+            assert self.error is not None
             raise self.error from stream_error
         if stream_error is not None:
             raise stream_error

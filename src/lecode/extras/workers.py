@@ -8,6 +8,7 @@ Inbox durability does not make external effects atomic.
 from __future__ import annotations
 
 import asyncio
+import builtins
 import inspect
 import uuid
 from collections.abc import Awaitable, Callable
@@ -24,6 +25,7 @@ from lecode.config.models import Config
 from lecode.extras.subagents import SUBAGENT_EVENTS_EXTRA, SubagentError, SubagentProgress
 from lecode.extras.worktree import WorktreeError, WorktreeInfo, WorktreeManager
 from lecode.hooks import SUBAGENT_END, SUBAGENT_START, build_envelope, dispatch_event
+from lecode.providers.types import ChatMessage
 from lecode.session.model import EventRecord, MessageRecord
 from lecode.session.stats import session_stats
 from lecode.session.storage import Session, SessionStore
@@ -123,6 +125,7 @@ class WorkerManager:
     @asynccontextmanager
     async def _blocking(self):
         task = asyncio.current_task()
+        assert task is not None
         self._blocked.add(task)
         self._signal()
         try:
@@ -134,7 +137,7 @@ class WorkerManager:
             if gate is not None and not task.cancelling():
                 await gate.wait()
 
-    async def await_tools(self, worker_id: str | None, tasks: list[asyncio.Task]):
+    async def await_tools(self, worker_id: str | None, tasks: builtins.list[asyncio.Task]):
         """Keep ordinary tool work leased; yield only when every tool is waiting.
 
         Wait/stop register actual waits, irrespective of tool name or rewritten
@@ -185,6 +188,7 @@ class WorkerManager:
         """
         worker = self.get(id)
         task = asyncio.current_task()
+        assert task is not None
         if include_parent and task in self._tool_owners:
             owner = self._tool_owners[task]
             if any(
@@ -228,13 +232,13 @@ class WorkerManager:
                     raise WorktreeError("worker workspace identity changed")
                 await manager.reconcile(worker.worktree.name)
 
-    def list(self) -> list[Worker]:
+    def list(self) -> builtins.list[Worker]:
         return list(self._workers.values())
 
-    def children(self, id: str | None) -> list[Worker]:
+    def children(self, id: str | None) -> builtins.list[Worker]:
         return [w for w in self.list() if w.parent_id == id]
 
-    def load(self) -> list[Worker]:
+    def load(self) -> builtins.list[Worker]:
         """Attach persisted children without scheduling any work; idempotent."""
         if self._closed:
             raise RuntimeError("worker manager is shut down")
@@ -286,7 +290,7 @@ class WorkerManager:
             self._record_usage(worker)
         return self.list()
 
-    def attach(self, session: Session) -> list[Worker]:
+    def attach(self, session: Session) -> builtins.list[Worker]:
         """Move this root manager to an idle session and hydrate its workers."""
         if any(worker.is_active for worker in self.list()):
             raise RuntimeError("workers are still active")
@@ -577,7 +581,7 @@ class WorkerManager:
         self._signal()
         return item["id"]
 
-    def pending(self, id: str) -> list[dict[str, str]]:
+    def pending(self, id: str) -> builtins.list[dict[str, str]]:
         worker = self.get(id)
         consumed = {
             r.usage["worker_inbox_id"]
@@ -600,12 +604,14 @@ class WorkerManager:
                 outstanding.pop(message.get("tool_call_id"), None)
         return outstanding
 
-    def repair_interrupted_tools(self, session: Session, history: list[dict] | None = None) -> None:
+    def repair_interrupted_tools(
+        self, session: Session, history: builtins.list[ChatMessage] | None = None
+    ) -> None:
         """Pair persisted calls left by an interrupted run without replaying them."""
         outstanding = self._outstanding(self.store.load_for_model(session))
         live = self._outstanding(history) if history is not None else {}
         for call in outstanding.values():
-            message = {
+            message: ChatMessage = {
                 "role": "tool",
                 "tool_call_id": call["id"],
                 "name": call["function"]["name"],
@@ -625,7 +631,9 @@ class WorkerManager:
             return f"[human → worker {note['worker_id']}] {note['content']}"
         return f"[worker {note['worker_id']} {note['state']}] {note['content']}"
 
-    def consume(self, id: str | None, history: list[dict]) -> list[dict[str, str]]:
+    def consume(
+        self, id: str | None, history: builtins.list[ChatMessage]
+    ) -> builtins.list[dict[str, str]]:
         """Append pending inputs durably and to live history at a safe boundary."""
         if self._closed:
             raise RuntimeError("worker manager is shut down")
@@ -635,7 +643,7 @@ class WorkerManager:
             raise RuntimeError("cannot consume inbox with outstanding tool calls")
         items = self.pending(id) if id is not None else []
         for item in items:
-            message = {"role": "user", "content": item["text"]}
+            message: ChatMessage = {"role": "user", "content": item["text"]}
             self.store.append_message(session, message, usage={"worker_inbox_id": item["id"]})
             history.append(message)
         notes = self.pending_notifications(id)
@@ -651,7 +659,7 @@ class WorkerManager:
             items.append({"id": note["id"], "text": text})
         return items
 
-    def pending_notifications(self, parent_id: str | None = None) -> list[dict[str, Any]]:
+    def pending_notifications(self, parent_id: str | None = None) -> builtins.list[dict[str, Any]]:
         """Undelivered notes; the durable message is authoritative, not its ack."""
         # ponytail: scan durable recipients; index delivery IDs if histories grow.
         delivered = {
@@ -694,11 +702,11 @@ class WorkerManager:
     async def boundary(
         self,
         id: str | None,
-        history: list[dict],
+        history: builtins.list[ChatMessage],
         *,
         completing: bool = False,
         input_ready: Callable[[], bool] | None = None,
-    ) -> list[dict[str, str]]:
+    ) -> builtins.list[dict[str, str]]:
         """Deliver input and review delegated descendants before a final answer.
 
         Human-origin branches are independent unless explicitly submitted.
@@ -728,7 +736,7 @@ class WorkerManager:
                         changed = self._changed
                         await changed.wait()
 
-    def descendants(self, id: str | None) -> list[Worker]:
+    def descendants(self, id: str | None) -> builtins.list[Worker]:
         """Delegated descendants, excluding independent human-origin branches."""
         pending = [id]
         descendants = []
@@ -881,7 +889,7 @@ class WorkerManager:
                 if stats is not None
                 else None
             )
-            if totals is not None:
+            if totals is not None and stats is not None:
                 worker.usage_totals = UsageTotals(
                     **totals,
                     context_tokens=stats.context_tokens,
@@ -1126,7 +1134,7 @@ class WorkerManager:
         self._signal()
         return note
 
-    def questions(self, id: str) -> list[dict[str, Any]]:
+    def questions(self, id: str) -> builtins.list[dict[str, Any]]:
         """Questions stay unresolved until a durable inbox reply is queued."""
         answered = {
             answer
@@ -1141,7 +1149,7 @@ class WorkerManager:
             and note["id"] not in answered
         ]
 
-    def drain_notifications(self, parent_id: str | None = None) -> list[dict[str, Any]]:
+    def drain_notifications(self, parent_id: str | None = None) -> builtins.list[dict[str, Any]]:
         """Durably deliver notes at an idle boundary; use consume for live history."""
         notes = self.pending_notifications(parent_id)
         session = self.get(parent_id).session if parent_id is not None else self.session

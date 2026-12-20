@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from io import StringIO
-from typing import Any, ClassVar
 
 import pytest
 from prompt_toolkit.formatted_text import to_formatted_text
@@ -12,6 +11,14 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 from tests.fakes import FakeProvider, sample_catalog
+from tests.tui_helpers import (
+    BlockingProvider,
+    FakeTui,
+    _name_prompt,
+    make_app,
+    make_blocking_app,
+    wait_for,
+)
 from typer.testing import CliRunner
 
 from lecode.agent.builder import build_runtime
@@ -19,65 +26,9 @@ from lecode.cli import app as cli_app
 from lecode.config.models import Config
 from lecode.memory import MemoryStore, memory_root
 from lecode.providers.catalog import Catalog
-from lecode.providers.types import Done, TokenDelta
 from lecode.session.storage import SessionStore
 from lecode.tui.app import QUEUE_LIMIT, TuiApp
 from lecode.tui.statusline import StatusLineState
-
-
-def make_app(tmp_path, monkeypatch, script, config=None, read_only=False):
-    """A TuiApp over a FakeProvider with a recorded console."""
-    monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("LECODE_SKILLS_DIR", str(tmp_path / "global-skills"))
-    monkeypatch.chdir(tmp_path)
-    config = config or Config()
-    config.notifications.enabled = False  # never play sounds in tests
-    store = SessionStore()
-    session = store.create("test-session", tmp_path, model=config.llm.model)
-    runtime = build_runtime(config, tmp_path, session=session, store=store, read_only=read_only)
-    provider = FakeProvider(script)
-    out = StringIO()
-    console = Console(record=True, file=out, width=200)
-    app = TuiApp(
-        config, runtime, provider, session, store, console=console, catalog=sample_catalog()
-    )
-    return app, provider, out
-
-
-class BlockingProvider:
-    """Streams nothing until ``release`` is set; then a short answer."""
-
-    def __init__(self) -> None:
-        self.requests: list[dict[str, Any]] = []
-        self.release = asyncio.Event()
-        self.blocked = True
-
-    def stream_chat(self, messages, model, tools=None, **kwargs):
-        self.requests.append({"messages": [dict(m) for m in messages], "model": model})
-        return self._stream()
-
-    async def _stream(self):
-        if self.blocked:
-            await self.release.wait()
-        yield TokenDelta(text="done")
-        yield Done(finish_reason="stop")
-
-
-def make_blocking_app(tmp_path, monkeypatch, config=None):
-    app, _, out = make_app(tmp_path, monkeypatch, [], config=config)
-    provider = BlockingProvider()
-    app._runner.provider = provider
-    return app, provider, out
-
-
-async def wait_for(cond, timeout=5.0):
-    """Poll ``cond`` until true; fail the test on timeout."""
-    for _ in range(int(timeout / 0.01)):
-        if cond():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("condition not met within timeout")
-
 
 # -- submissions / runner wiring --------------------------------------------
 
@@ -109,9 +60,30 @@ def test_layout_is_chatbox_above_statusline(tmp_path, monkeypatch):
     assert isinstance(children[1], ConditionalContainer)  # agent roster/detail panel
     assert children[2] is to_container(app._chatbox)  # Frame unwraps to its HSplit
     assert isinstance(children[3], ConditionalContainer)  # picker panel sizes to its rows
-    assert isinstance(children[4], Window) and children[4].height == 3
-    assert app._live_buffer is not None
+    assert isinstance(children[4], Window) and children[4].height == 2
     assert pt_app.full_screen is False
+
+
+def test_live_region_renders_markdown_tail(tmp_path, monkeypatch):
+    """Streamed text shows as Markdown (no raw ** or backticks), cut to the tail."""
+    from prompt_toolkit.formatted_text import to_formatted_text
+
+    from lecode.tui.app import LIVE_MAX_ROWS
+
+    app, _, _ = make_app(tmp_path, monkeypatch, [])
+
+    def shown() -> str:
+        return "".join(part[1] for part in to_formatted_text(app._live_render()))
+
+    app._live_write("some **bold** and `code`")
+    assert "some bold and code" in shown()
+    assert "**" not in shown() and "`" not in shown()
+    app._live_write("".join(f"\n\nline {i}" for i in range(30)))
+    rows = shown().split("\n")
+    assert len(rows) <= LIVE_MAX_ROWS
+    assert rows[-1].strip() == "line 29"
+    app._live_clear()
+    assert app._live_text == "" and app._live_cache is None
 
 
 def test_roster_panel_renders_as_prompt_toolkit_text(tmp_path, monkeypatch):
@@ -800,7 +772,7 @@ async def test_submit_streams_answer(tmp_path, monkeypatch):
     await app._submit("hi")
     await app._turn_task
     rendered = out.getvalue()
-    assert rendered.startswith("> hi\n")
+    assert rendered.startswith("\n> hi\n")
     assert "Hello world" in rendered
     assert provider.requests[0]["messages"][-1] == {"role": "user", "content": "hi"}
 
@@ -857,7 +829,7 @@ async def test_reasoning_and_tool_events_render(tmp_path, monkeypatch):
     await app._submit("go")
     await app._turn_task
     rendered = out.getvalue()
-    assert "▸ thinking (1 tokens)" in rendered
+    assert "▸ thinking (~3 tokens)" in rendered
     assert "⚙ bash(" in rendered
     assert "all done" in rendered
 
@@ -870,8 +842,7 @@ async def test_queue_and_steer_while_running(tmp_path, monkeypatch):
     await app._submit("steer-msg", steer=True)
     assert app._input_queue.qsize() == 1
     assert app._steer_queue.qsize() == 1
-    assert app._status.queued == 1
-    assert app._status.steered == 1
+    assert app._chatbox_title() == "message · queue: queued-msg · steer: steer-msg"
     # queued messages are NOT printed while waiting — they are listed in the
     # chatbox title instead
     rendered = out.getvalue()
@@ -895,7 +866,6 @@ async def test_queue_and_steer_while_running(tmp_path, monkeypatch):
     assert rendered.count("> queued-msg") == 1
     assert rendered.count("> steer-msg") == 1
     assert app._chatbox_title() == "message"  # drained: title back to rest
-    assert app._status.queued == 0 and app._status.steered == 0
 
 
 async def test_queue_limit_message(tmp_path, monkeypatch):
@@ -1187,7 +1157,7 @@ async def test_selected_worker_context_and_incomplete_cost_survive_idle(tmp_path
         rendered = "".join(part[1] for part in to_formatted_text(app._toolbar()))
         assert "2.0k/200.0k" in rendered
         assert "anthropic/claude-sonnet-4" in rendered
-        assert "total cost: $0.3000" in rendered
+        assert "· total $0.3000" in rendered
         inp.send_text("follow up\r")
         await wait_for(lambda: "sent to @explore" in out.getvalue())
         await app.worker_manager.wait(worker.id)
@@ -1196,7 +1166,7 @@ async def test_selected_worker_context_and_incomplete_cost_survive_idle(tmp_path
         assert app.status.context_window == main_window
         assert app.status.context_used == 100
         rendered = "".join(part[1] for part in to_formatted_text(app._toolbar()))
-        assert "total cost: $0.3000 incomplete" in rendered
+        assert "· $0.3000 incomplete" in rendered
         assert out.getvalue().count(f"worker {worker.id[:8]}") == 2
         inp.send_text("/quit\r")
         assert await task == 0
@@ -1596,24 +1566,6 @@ async def test_pipe_draft_persisted_on_eof_exit(tmp_path, monkeypatch):
 runner = CliRunner()
 
 
-class FakeTui:
-    """Records construction args; ``run`` does nothing and exits 0."""
-
-    instances: ClassVar[list[FakeTui]] = []
-
-    def __init__(self, config, runtime, provider, session, store, **kwargs):
-        self.config = config
-        self.runtime = runtime
-        self.session = session
-        FakeTui.instances.append(self)
-
-    async def run(self) -> int:
-        return 0
-
-    def attach_worktree(self, manager, info, original_cwd) -> None:
-        self.worktree = info
-
-
 @pytest.fixture
 def cli_env(tmp_path, monkeypatch):
     """Isolated cwd + config dir; deps check, provider, prompt and TuiApp faked."""
@@ -1625,13 +1577,6 @@ def cli_env(tmp_path, monkeypatch):
     FakeTui.instances = []
     monkeypatch.setattr("lecode.tui.app.TuiApp", FakeTui)
     return tmp_path
-
-
-def _name_prompt(value):
-    async def _prompt(store, **kwargs):
-        return value
-
-    return _prompt
 
 
 def test_cli_abort_exits_zero_without_session(cli_env, monkeypatch):

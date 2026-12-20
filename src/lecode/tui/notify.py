@@ -12,6 +12,7 @@ Channel toggles: ``sound`` / ``desktop``; per-event toggles:
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import shutil
 import sys
@@ -131,6 +132,7 @@ class Notifier:
             if result.exit_code != 0:
                 self._bell()
         except Exception:
+            logging.getLogger(__name__).debug("sound notification failed", exc_info=True)
             with contextlib.suppress(Exception):  # notifications must never raise
                 self._bell()
 
@@ -141,7 +143,7 @@ class Notifier:
                 return  # no desktop binary — silently skip
             await run_proc(list(argv), timeout=_PLAY_TIMEOUT_S)
         except Exception:  # notifications must never raise
-            pass
+            logging.getLogger(__name__).debug("desktop notification failed", exc_info=True)
 
     def _desktop_argv(self, message: str) -> tuple[str, ...] | None:
         for binary, build in _DESKTOP:

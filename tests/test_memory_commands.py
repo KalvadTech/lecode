@@ -100,7 +100,7 @@ def test_injection_absent_when_memory_empty(cwd):
 
 
 async def test_memory_command_fallback_keeps_project_root_after_cwd_switch(cwd, monkeypatch):
-    from tests.test_tui_app import make_app
+    from tests.tui_helpers import make_app
 
     app, _, out = make_app(cwd, monkeypatch, [])
     app.runtime.ctx.extras["memory"].write_long_term("durable project note")
@@ -113,7 +113,7 @@ async def test_memory_command_fallback_keeps_project_root_after_cwd_switch(cwd, 
 
 
 async def test_memory_correct_forget_commands_dispatch_with_explicit_evidence(cwd, monkeypatch):
-    from tests.test_tui_app import make_app
+    from tests.tui_helpers import make_app
 
     app, provider, out = make_app(cwd, monkeypatch, [])
     facts = app.runtime.ctx.extras["facts"]

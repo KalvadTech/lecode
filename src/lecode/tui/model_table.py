@@ -29,7 +29,7 @@ _COST_STOPS = (
 )
 
 #: Context ramp stops: light violet to logo deep purple, from the brand
-#: palette (THEME.tool, THEME.accent, and the splash logo's #7c3aed).
+#: palette (light violet #c4b5fd, THEME.accent, and the splash logo's #7c3aed).
 _CTX_STOPS = (
     (0xC4 / 255, 0xB5 / 255, 0xFD / 255),
     (0xA7 / 255, 0x8B / 255, 0xFA / 255),

@@ -8,11 +8,24 @@ license = { text = "MIT" }
 dependencies = [
     "prompt_toolkit==3.0.53",
     "rich==15.0.0",
-    "httpx==0.28.1",
-    "pydantic==2.14.0",
-    "PyYAML==6.0.3",
+    "httpx==0.29.0",
+    "pydantic==2.14.4",
+    "PyYAML==6.0.5",
     "mcp==2.3.0",
-    "typer==0.27.3",
+    "tree-sitter==0.27.0",
+    "tree-sitter-bash==0.25.1",
+    "tree-sitter-c==0.24.2",
+    "tree-sitter-cpp==0.23.4",
+    "tree-sitter-elixir==0.3.5",
+    "tree-sitter-go==0.25.0",
+    "tree-sitter-java==0.23.5",
+    "tree-sitter-javascript==0.25.0",
+    "tree-sitter-python==0.25.0",
+    "tree-sitter-ruby==0.23.1",
+    "tree-sitter-rust==0.24.2",
+    "tree-sitter-typescript==0.23.2",
+    "tree-sitter-zig==1.1.2",
+    "typer==0.29.5",
 ]
 
 [project.scripts]
@@ -20,13 +33,13 @@ lecode = "lecode.cli:main"
 
 [project.optional-dependencies]
 telemetry = [
-    "opentelemetry-exporter-otlp-proto-http==1.45.1",
-    "opentelemetry-sdk==1.45.1",
-    "sentry-sdk==2.71.0",
+    "opentelemetry-exporter-otlp-proto-http==1.46.2",
+    "opentelemetry-sdk==1.46.2",
+    "sentry-sdk==2.78.0",
 ]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
@@ -35,10 +48,12 @@ packages = ["src/lecode"]
 [dependency-groups]
 dev = [
     "pyte==0.8.2",
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "pytest-cov==7.1.0",
     "respx==0.23.1",
-    "ruff==0.16.10",
+    "ruff==0.17.8",
+    "ty==1.5.0",
 ]
 
 [tool.pytest.ini_options]
@@ -50,6 +65,14 @@ markers = [
     "needs_rtk: requires the rtk binary on PATH",
 ]
 
+[tool.coverage.run]
+source = ["lecode"]
+
+[tool.coverage.report]
+fail_under = 92
+skip_covered = true
+show_missing = true
+
 [tool.ruff]
 target-version = "py315"
 line-length = 100
@@ -60,3 +83,9 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["B011"]
+
+[tool.ty.environment]
+python-version = "3.15"
+
+[tool.ty.src]
+include = ["src"]

@@ -80,6 +80,7 @@ async def run_proc(
 
     async def feed_input() -> None:
         if proc.stdin is not None:
+            assert input is not None
             try:
                 proc.stdin.write(input.encode())
                 await proc.stdin.drain()
@@ -88,6 +89,7 @@ async def run_proc(
             finally:
                 proc.stdin.close()
 
+    assert proc.stdout is not None and proc.stderr is not None
     tasks = [
         asyncio.create_task(_read_capped(proc.stdout, max_output_bytes)),
         asyncio.create_task(_read_capped(proc.stderr, max_output_bytes)),

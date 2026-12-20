@@ -224,7 +224,7 @@ async def _run_pty_app_once(
             # enters raw mode (and flushes pre-start input) as the app takes
             # over the terminal — a byte written before that is echoed by the
             # line discipline instead of delivered to the input.
-            await _wait_for(lambda: _screen_lines(screen), "dir:")
+            await _wait_for(lambda: _screen_lines(screen), "· ctx ")
             driven = asyncio.ensure_future(driver(master, screen))
             # The driver normally finishes first and its exit keystrokes end
             # the app; wait on whichever completes first so an app that dies
@@ -273,9 +273,9 @@ async def test_streamed_answer_survives_redraws(tmp_path, monkeypatch):
     assert any(ln == "Paris." for ln in visible), (
         "streamed answer missing from the terminal:\n" + dump
     )
-    arrow = [i for i, ln in enumerate(visible) if "→" in ln and "round 1" in ln]
-    assert arrow, "no LLM-call line found:\n" + dump
-    assert visible[arrow[0] + 1] == "Paris."  # no eaten-line gap after the call line
+    echo = [i for i, ln in enumerate(visible) if ln.startswith("> what is the capital")]
+    assert echo, "no prompt echo found:\n" + dump
+    assert visible[echo[0] + 1] == "Paris."  # no eaten-line gap after the echo
 
 
 async def test_long_answer_survives_intact(tmp_path, monkeypatch):
@@ -459,15 +459,15 @@ async def test_idle_incomplete_total_and_selected_context_render(tmp_path, monke
         os.write(master, b"main work\r")
         await _wait_for(lines, "answer:")
         os.write(master, b"@explore child work\r")
-        await _wait_for(visible, "total cost: $0.3000")
+        await _wait_for(visible, "· $0.3000")
         os.write(master, b"/agent 1 focus\r")
         await _wait_for(visible, "2.0k/200.0k")
         os.write(master, b"follow up\r")
-        await _wait_for(visible, "total cost: $0.3000 incomplete")
+        await _wait_for(visible, "· total $0.3000 incomplete")
         os.write(master, b"\x1b")
         await _wait_for(visible, "| message |")
         await _wait_for(visible, "0.1k/1.0M")
-        assert any("total cost: $0.3000 incomplete" in line for line in visible())
+        assert any("· $0.3000 incomplete" in line for line in visible())
         os.write(master, b"/quit\r")
         return lines()
 
@@ -614,14 +614,14 @@ async def test_slash_panel_caps_rows_scrolls_and_collapses(tmp_path, monkeypatch
             await _wait_for(visible, "│> / ")  # wait for Escape's Alt-sequence timeout
             assert not any("commands" in line or "Enter/Tab" in line for line in screen.display)
             prompt = next(i for i, line in enumerate(screen.display) if "> /" in line)
-            assert "dir:" in screen.display[prompt + 2], "closed panel reserves no space"
+            assert "· ctx " in screen.display[prompt + 2], "closed panel reserves no space"
 
             os.write(master, b"\x15/zzzz")
             await _wait_for(visible, "commands  0 matches")
             heading = next(i for i, line in enumerate(screen.display) if "commands  0" in line)
             assert "No matching commands" in screen.display[heading + 1]
             assert "Enter/Tab" in screen.display[heading + 2]
-            assert "dir:" in screen.display[heading + 4], "empty state has only one row"
+            assert "· ctx " in screen.display[heading + 4], "empty state has only one row"
             return screen.display[:]
         finally:
             os.write(master, b"\x03\x04")

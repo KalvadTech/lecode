@@ -1,17 +1,17 @@
 """Startup loading screen.
 
-Progressive: the ASCII banner prints the instant startup begins, then one
-line per subsystem is appended as it finishes loading (config files,
-session, provider, model catalog, prompt, AGENTS.md context, skills,
-agents, memory, tools, permissions, hooks, pierre, LSP, MCP). Slow steps
-(model fetch, MCP probe) get a ``…`` pending line first. Headless mode
-never shows it. The panel renderer is kept for snapshot-style rendering.
+The ASCII banner prints the instant startup begins. Subsystem steps
+(config, session, provider, prompt, AGENTS.md context, skills, agents,
+memory, tools, permissions, hooks, pierre, LSP) are collected quietly:
+a warning prints at once, in full, and :meth:`LoadingProgress.finish`
+closes with one ``ready`` line. The slow background steps (model fetch,
+MCP connect) report into the feed when they land. Headless mode never
+shows it. The panel renderer is kept for snapshot-style rendering.
 """
 
 from __future__ import annotations
 
 import logging
-import random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -53,19 +53,6 @@ _BANNER = """\
 ╚══════╝╚══════╝ ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝"""
 
 _BYLINE = "by Kalvad"
-
-#: Splash taglines — one rides along with the byline, picked at random.
-_SPLASHES = (
-    "now with 100% more purple",
-    "your keys, your models, your rules",
-    "handcrafted in the terminal",
-    "type fast, undo faster",
-    "Ctrl-C is always there for you",
-    "purple is a feature",
-    "runs on commits and caffeine",
-    "minds your scrollback",
-    "ships on a purple carpet",
-)
 
 
 def _gradient_stops(theme: Theme) -> tuple[str, ...]:
@@ -135,8 +122,8 @@ def session_step(session: Session, store: SessionStore, *, resumed: bool) -> Loa
         from lecode.session.stats import session_stats
 
         stats = session_stats(store, session)
-        return LoadStep("session", f"{session.meta.name} — resumed, {stats.message_count} messages")
-    return LoadStep("session", f"{session.meta.name} — new session")
+        return LoadStep("session", f"{session.meta.name} · resumed, {stats.message_count} messages")
+    return LoadStep("session", f"{session.meta.name} · new session")
 
 
 def config_step(loaded: LoadedConfig, cwd: Path) -> LoadStep:
@@ -147,7 +134,7 @@ def config_step(loaded: LoadedConfig, cwd: Path) -> LoadStep:
         detail = "defaults (no config file)"
     status = WARN if loaded.warnings else OK
     if loaded.warnings:
-        detail += f" — {len(loaded.warnings)} warning(s)"
+        detail += f" · {len(loaded.warnings)} warning(s)"
     return LoadStep("config", detail, status)
 
 
@@ -180,7 +167,7 @@ def mcp_step(config: Config, mcp_servers: list[ServerStatus] | None = None) -> L
             if s.state == "connected":
                 lines.append(f"{s.name}: connected · {s.tools} tools")
             elif s.state == "failed":
-                lines.append(f"{s.name}: failed — {s.error or 'connect error'}")
+                lines.append(f"{s.name}: failed · {s.error or 'connect error'}")
             elif s.state == "auth_required":
                 lines.append(s.auth_hint)
             else:
@@ -195,6 +182,39 @@ def mcp_step(config: Config, mcp_servers: list[ServerStatus] | None = None) -> L
     if configured:
         return LoadStep("mcp", _join_names(configured, cap=3), OK)
     return LoadStep("mcp", "no servers", SKIP)
+
+
+def prompt_step(config: Config) -> LoadStep:
+    """Which system prompt is in use."""
+    sp = config.llm.system_prompt
+    if sp.custom:
+        detail = "custom override (llm.system_prompt.custom)"
+    elif sp.style == "rich":
+        detail = "rich" + (f" + persona {sp.persona}" if sp.persona else "")
+    else:
+        detail = "minimal"
+    return LoadStep("prompt", detail)
+
+
+def context_step(cwd: Path) -> LoadStep:
+    """The project context files (AGENTS.md, CLAUDE.md) injected."""
+    entries = collect_agents_md(cwd)
+    if entries:
+        return LoadStep("context", _join_names([_rel(p, cwd) for p, _ in entries], cap=4))
+    return LoadStep("context", "no AGENTS.md/CLAUDE.md found", SKIP)
+
+
+def skills_step(runtime: Runtime) -> LoadStep:
+    """The loaded skills, by name."""
+    names = [s.name for s in runtime.skills.list()]
+    return LoadStep("skills", _join_names(names)) if names else LoadStep("skills", "none", SKIP)
+
+
+def pierre_step(config: Config) -> LoadStep:
+    """The post-task reviewer, when on."""
+    if config.pierre.enabled:
+        return LoadStep("pierre", f"reviewing with {config.pierre.model or config.llm.model}")
+    return LoadStep("pierre", "off", SKIP)
 
 
 def build_load_report(
@@ -226,30 +246,9 @@ def build_load_report(
     if models is not None:
         steps.append(models)
 
-    # system prompt
-    sp = config.llm.system_prompt
-    if sp.custom:
-        detail = "custom override (llm.system_prompt.custom)"
-    elif sp.style == "rich":
-        detail = "rich" + (f" + persona {sp.persona}" if sp.persona else "")
-    else:
-        detail = "minimal"
-    steps.append(LoadStep("prompt", detail))
-
-    # project context files
-    entries = collect_agents_md(cwd)
-    if entries:
-        names = [_rel(p, cwd) for p, _ in entries]
-        steps.append(LoadStep("context", _join_names(names, cap=4)))
-    else:
-        steps.append(LoadStep("context", "no AGENTS.md/CLAUDE.md found", SKIP))
-
-    # skills
-    skill_names = [s.name for s in runtime.skills.list()]
-    if skill_names:
-        steps.append(LoadStep("skills", _join_names(skill_names)))
-    else:
-        steps.append(LoadStep("skills", "none", SKIP))
+    steps.append(prompt_step(config))
+    steps.append(context_step(cwd))
+    steps.append(skills_step(runtime))
 
     # agents (built-ins are always present; highlight user-defined ones)
     builtin = ("build", "plan", "explore")
@@ -295,12 +294,7 @@ def build_load_report(
     else:
         steps.append(LoadStep("hooks", "none configured", SKIP))
 
-    # pierre (post-task reviewer)
-    if config.pierre.enabled:
-        reviewer = config.pierre.model or config.llm.model
-        steps.append(LoadStep("pierre", f"reviewing with {reviewer}"))
-    else:
-        steps.append(LoadStep("pierre", "off", SKIP))
+    steps.append(pierre_step(config))
 
     # lsp
     lsp_off = lsp_off_reason(config, read_only=read_only)
@@ -312,21 +306,18 @@ def build_load_report(
     return steps
 
 
-def _byline_text(theme: Theme, splash: str | None) -> Text:
-    """The ``by Kalvad`` link and the splash tagline on one line."""
-    if splash is None:
-        splash = random.choice(_SPLASHES)
+def _byline_text(theme: Theme) -> Text:
+    """The ``by Kalvad`` link."""
     line = Text()
     line.append("by ", style=theme.muted)
     line.append("Kalvad", style=f"bold {theme.accent} link https://kalvad.com")
-    line.append(f" — {splash}", style=f"italic {theme.permission}")
     return line
 
 
-def print_banner(console: Console, theme: Theme, *, splash: str | None = None) -> None:
-    """The ASCII-art banner + byline — printed immediately at startup."""
+def print_banner(console: Console, theme: Theme) -> None:
+    """The ASCII-art banner + byline, printed immediately at startup."""
     console.print(_gradient_text(_BANNER, _gradient_stops(theme)), justify="center")
-    console.print(_byline_text(theme, splash), justify="center")
+    console.print(_byline_text(theme), justify="center")
     console.print()
 
 
@@ -356,15 +347,15 @@ def print_step(console: Console, theme: Theme, step: LoadStep) -> None:
 
 
 class LoadingProgress:
-    """Progressive startup screen: banner first, then a line per subsystem
-    as it finishes loading. Informational only — nothing here may raise
-    into startup."""
+    """Startup screen: banner first, warnings as they happen, then one
+    ``ready`` line. Informational only: nothing here may raise into startup."""
 
     def __init__(self, console: Console, theme: Theme | None = None) -> None:
         from lecode.tui.themes import THEME
 
         self._console = console
         self._theme = theme or THEME
+        self._steps: list[LoadStep] = []
 
     def banner(self) -> None:
         """Print the ASCII art immediately."""
@@ -374,17 +365,23 @@ class LoadingProgress:
             logging.getLogger(__name__).debug("loading banner failed", exc_info=True)
 
     def step(self, step: LoadStep | None) -> None:
-        """Print one finished step (``None`` = nothing to report)."""
+        """Record one finished step; a warning prints at once (``None`` = nothing)."""
         if step is None:
             return
+        self._steps.append(step)
+        if step.status == WARN:
+            self._print(step)
+
+    def finish(self) -> None:
+        """Print the one ``ready`` line: session, tools, and where the details are."""
+        details = [s.detail.split("\n")[0] for s in self._steps if s.label in ("session", "tools")]
+        self._print(LoadStep("ready", " · ".join([*details, "/doctor for details"])))
+
+    def _print(self, step: LoadStep) -> None:
         try:
             print_step(self._console, self._theme, step)
         except Exception:
             logging.getLogger(__name__).debug("loading step failed", exc_info=True)
-
-    def pending(self, label: str, detail: str) -> None:
-        """Print a ``…`` line for a slow step that just started."""
-        self.step(LoadStep(label, detail, PENDING))
 
 
 def render_loading_screen(
@@ -405,7 +402,7 @@ def render_loading_screen(
         body.append_text(format_step(step, theme, width))
     panel = Panel(
         body,
-        title=f"[{theme.accent}]lecode[/{theme.accent}] — {session_name}",
+        title=f"[{theme.accent}]lecode[/{theme.accent}] · {session_name}",
         subtitle=f"[{theme.muted}]{cwd}[/{theme.muted}]",
         border_style=theme.muted,
         padding=(0, 1),

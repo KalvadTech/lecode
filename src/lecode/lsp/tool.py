@@ -11,6 +11,7 @@ agent.
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 
 from lecode.agent.tools.base import Tool, ToolContext, ToolResult
@@ -43,7 +44,9 @@ async def diagnostics_section(ctx: ToolContext, path: Path) -> str:
     try:
         diagnostics = await asyncio.wait_for(manager.diagnostics_for(path), timeout=SECTION_TIMEOUT)
     except Exception:
-        return ""  # fail-open: LSP problems never block the agent
+        # Fail open: LSP problems never block the agent.
+        logging.getLogger(__name__).debug("lsp diagnostics failed for %s", path, exc_info=True)
+        return ""
     if not diagnostics:
         return ""
     return f"\n\n## Diagnostics\n{format_diagnostics(diagnostics)}"

@@ -15,27 +15,27 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import re
 import sys
+import time
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import replace
+from io import StringIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TextIO
+from typing import TYPE_CHECKING, Any, cast
 
 from prompt_toolkit import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.document import Document
-from prompt_toolkit.filters import Condition
-from prompt_toolkit.formatted_text import ANSI
+from prompt_toolkit.filters import Condition, Filter
+from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples
 from prompt_toolkit.input import Input
-from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
 from prompt_toolkit.input.vt100 import Vt100Input
-from prompt_toolkit.key_binding import KeyBindings, KeyPress
-from prompt_toolkit.keys import Keys
+from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import Layout
 from prompt_toolkit.layout.containers import ConditionalContainer, HSplit, Window
-from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.output import Output
 from prompt_toolkit.patch_stdout import patch_stdout
@@ -43,6 +43,7 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Frame, TextArea
 from rich.console import Console
+from rich.markdown import Markdown
 
 from lecode.agent.builder import refresh_system_prompt
 from lecode.agent.runner import (
@@ -53,10 +54,12 @@ from lecode.agent.runner import (
     Error,
     LlmCall,
     LlmResponse,
+    OnEvent,
     QueuedMessage,
     Reasoning,
     Retrying,
     Review,
+    RunResult,
     Token,
     ToolCall,
     ToolResult,
@@ -107,7 +110,7 @@ from lecode.permission import (
     target_of,
 )
 from lecode.providers.openai_compat import ProviderError
-from lecode.providers.types import ContentPart
+from lecode.providers.types import ChatMessage, ContentPart
 from lecode.session.model import MessageRecord
 from lecode.session.stats import session_stats
 from lecode.slash.catalog import BUILTIN_COMMANDS
@@ -136,6 +139,14 @@ from lecode.tui.input import (
     kill_word_back,
     open_in_editor,
 )
+from lecode.tui.keys import (
+    _DISABLE_KEY_MODES,
+    _ENABLE_KEY_MODES,
+    _QUERY_XTERM_MODE,
+    _register_key_sequences,
+    _set_key_modes,
+    patch_vt100_parser,
+)
 from lecode.tui.notify import Notifier
 from lecode.tui.permission import ApprovalPrompt, approval_prompt_text
 from lecode.tui.pickers import (
@@ -154,7 +165,13 @@ from lecode.tui.statusline import (
     StatusState,
     render_statusline,
 )
-from lecode.tui.themes import PICKER_MENU_BG, PICKER_MENU_SELECTED_BG, THEME
+from lecode.tui.themes import (
+    CODE_THEME,
+    PICKER_MENU_BG,
+    PICKER_MENU_SELECTED_BG,
+    RICH_THEME,
+    THEME,
+)
 
 if TYPE_CHECKING:
     from lecode.agent.builder import Runtime
@@ -164,8 +181,14 @@ if TYPE_CHECKING:
 #: Max pending messages in each of the input and steer queues.
 QUEUE_LIMIT = 5
 
+#: Height cap of the live streamed-answer region (rows; the tail shows).
+LIVE_MAX_ROWS = 10
+
 #: Spinner/statusline refresh period while the app runs.
-SPINNER_INTERVAL_S = 0.3
+SPINNER_INTERVAL_S = 0.1
+
+#: Spinner ticks between git-info refreshes (about once a second).
+GIT_REFRESH_TICKS = 10
 
 #: Visible rows in a completion dropdown (slash panel and @/./path menu).
 DROPDOWN_MAX_ROWS = 8
@@ -179,126 +202,6 @@ EXIT_OK = 0
 
 class _PromptBlocked(Exception):
     """Stop a generated sequence after its submission hook denies a prompt."""
-
-
-def _register_key_sequences() -> None:
-    """Map modified keys emitted by the enabled terminal modes.
-
-    prompt_toolkit 3.0.53 does not parse Kitty's CSI-u controls. Enabling
-    disambiguation changes every Ctrl/Alt key and Escape, not just Shift+Enter.
-    The vt100 parser reads ``ANSI_SEQUENCES`` live; registration is idempotent.
-    """
-    ANSI_SEQUENCES.setdefault("\x1b[13;2u", Keys.ControlJ)
-    ANSI_SEQUENCES["\x1b[27;2;13~"] = Keys.ControlJ
-    ANSI_SEQUENCES.setdefault("\x1b[27u", Keys.Escape)
-    ANSI_SEQUENCES.setdefault("\x1b[9;2u", Keys.BackTab)
-    for level in range(4):
-        ANSI_SEQUENCES.setdefault(f"\x1b[>4;{level}m", Keys.Ignore)
-
-    controls = {
-        ord(char): Keys(f"c-{char.lower()}")
-        for char in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    }
-    controls.update(
-        {
-            32: Keys.ControlAt,
-            50: Keys.ControlAt,
-            51: Keys.Escape,
-            52: Keys.ControlBackslash,
-            53: Keys.ControlSquareClose,
-            54: Keys.ControlCircumflex,
-            55: Keys.ControlUnderscore,
-            56: Keys.ControlH,
-            63: Keys.ControlH,
-            64: Keys.ControlAt,
-            91: Keys.Escape,
-            92: Keys.ControlBackslash,
-            93: Keys.ControlSquareClose,
-            94: Keys.ControlCircumflex,
-            95: Keys.ControlUnderscore,
-        }
-    )
-    for code, key in controls.items():
-        for modifier in (5, 6):
-            ANSI_SEQUENCES.setdefault(f"\x1b[{code};{modifier}u", key)
-            ANSI_SEQUENCES.setdefault(f"\x1b[27;{modifier};{code}~", key)
-        for modifier in (7, 8):
-            ANSI_SEQUENCES.setdefault(f"\x1b[{code};{modifier}u", (Keys.Escape, key))
-            ANSI_SEQUENCES.setdefault(f"\x1b[27;{modifier};{code}~", (Keys.Escape, key))
-
-    for code in range(32, 127):
-        char = chr(code)
-        ANSI_SEQUENCES.setdefault(f"\x1b[27;2;{code}~", char)
-        for modifier in (3, 4):
-            key = (Keys.Escape, char.upper() if modifier == 4 else char)
-            ANSI_SEQUENCES.setdefault(f"\x1b[{code};{modifier}u", key)
-            ANSI_SEQUENCES.setdefault(f"\x1b[27;{modifier};{code}~", key)
-
-    for code, key in (
-        (9, Keys.ControlI),
-        (13, Keys.ControlM),
-        (27, Keys.Escape),
-        (127, Keys.ControlH),
-    ):
-        for modifier in (3, 4):
-            ANSI_SEQUENCES.setdefault(f"\x1b[{code};{modifier}u", (Keys.Escape, key))
-            ANSI_SEQUENCES.setdefault(f"\x1b[27;{modifier};{code}~", (Keys.Escape, key))
-        for modifier in (5, 6):
-            ANSI_SEQUENCES.setdefault(f"\x1b[{code};{modifier}u", key)
-            ANSI_SEQUENCES.setdefault(f"\x1b[27;{modifier};{code}~", key)
-    ANSI_SEQUENCES.setdefault("\x1b[27;2;9~", Keys.BackTab)
-    ANSI_SEQUENCES.setdefault("\x1b[27;2;127~", Keys.ControlH)
-
-
-_LOCK_BITS = 0xC0  # Kitty reports Caps Lock (64) and Num Lock (128) as modifiers
-_SHIFT_BIT, _ALT_BIT = 0x01, 0x02
-_CSI_KEY_RE = re.compile(r"\x1b\[(?:27;(\d+);(\d+)~|(\d+);(\d+)([A-Za-z~u]))")
-
-
-def _drop_modifiers(sequence: str, mask: int) -> str | None:
-    """Rewrite a CSI key sequence without the ``mask`` modifier bits.
-
-    None if it is not a modified CSI key or has none of those bits. Num Lock
-    alone turns Left into ``ESC[1;129D``, Ctrl+Backspace into ``ESC[127;133u``.
-    A fully plain key comes back as its bare character (``\x7f``, ``a``).
-    """
-    m = _CSI_KEY_RE.fullmatch(sequence)
-    if m is None:
-        return None
-    xterm = m[1] is not None  # modifyOtherKeys: ESC[27;mod;code~
-    num, mod, final = (m[2], m[1], "~") if xterm else (m[3], m[4], m[5])
-    bits = int(mod) - 1
-    if not bits & mask:
-        return None
-    mod = str((bits & ~mask) + 1)
-    if mod != "1":
-        return f"\x1b[27;{mod};{num}~" if xterm else f"\x1b[{num};{mod}{final}"
-    if xterm or final == "u":
-        return chr(int(num))
-    return f"\x1b[{'' if num == '1' and final.isalpha() else num}{final}"
-
-
-#: Mode sequences that make Shift+Enter distinguishable from plain Enter:
-#: ``ESC [ > 1 u`` pushes the Kitty keyboard protocol's disambiguate flag
-#: (Kitty, Ghostty, WezTerm, foot, Contour) and ``ESC [ > 4 ; 2 m`` sets
-#: xterm's modifyOtherKeys level 2. Terminals without support ignore both;
-#: _register_key_sequences maps their modified keys to the existing bindings.
-_ENABLE_KEY_MODES = "\x1b[>1u\x1b[>4;2m"
-_QUERY_XTERM_MODE = "\x1b[?4m"
-# ponytail: if xterm does not answer the query, fall back to its configured default.
-# A guaranteed restore would require waiting for a response before enabling the mode.
-_DISABLE_KEY_MODES = "\x1b[<u\x1b[>4m"
-
-
-def _set_key_modes(sequence: str, stream: TextIO | None = None) -> None:
-    """Write a terminal mode sequence to the real terminal, when there is one."""
-    if sys.platform == "win32" or os.environ.get("TERM") == "dumb":
-        return
-    stream = stream if stream is not None else sys.stdout
-    if not stream.isatty():
-        return
-    stream.write(sequence)
-    stream.flush()
 
 
 class TuiApp:
@@ -322,13 +225,14 @@ class TuiApp:
         #: flock on the session's .lock sidecar — held while attached.
         self._session_lock = session_lock
         self._theme = THEME
-        self._console = console or Console(no_color=config.ui.no_color)
+        self._console = console or Console(no_color=config.ui.no_color, theme=RICH_THEME)
         self._feed = Feed(self._console, self._theme, collapse_thinking=config.ui.collapse_thinking)
         #: In-layout live region for streamed answer text (see feed.py: partial
         #: lines printed through patch_stdout get eaten by app redraws, so the
         #: stream renders inside the layout and is flushed whole at stream end).
         self._live_text = ""
-        self._live_buffer: Buffer | None = None
+        #: ``(text, width)`` -> rendered tail; a redraw re-renders only on change.
+        self._live_cache: tuple[tuple[str, int], ANSI] | None = None
         self._feed.stream_sink = self._live_write
         self._feed.stream_clear = self._live_clear
 
@@ -393,6 +297,8 @@ class TuiApp:
         self._roster = AgentRoster()
         #: A focused worker shares this composer; it never opens another TUI.
         self._focused_worker_id: str | None = None
+        #: Monotonic start of the current turn; None while idle.
+        self._turn_started: float | None = None
         self._composer_drafts: dict[str, str] = {}
         self._root_stopped = False
         self._worker_wake_task: asyncio.Task[None] | None = None
@@ -416,7 +322,7 @@ class TuiApp:
         self._git = CachedGitInfo()
         #: Chars-per-token ratio, calibrated per model from real usage (EMA).
         self._char_per_token = 4.0
-        self._history: list[dict[str, Any]] = [{"role": "system", "content": runtime.system_prompt}]
+        self._history: list[ChatMessage] = [{"role": "system", "content": runtime.system_prompt}]
         self._history += store.load_for_model(session)
         # Restore context/cost/token lines from the session's history (resume).
         stats = session_stats(store, session)
@@ -430,12 +336,6 @@ class TuiApp:
             self._worker_manager.notify = self._on_worker_notification
             self._worker_manager.progress = self._on_worker_progress
         self._hydrate_workers()
-        # Logbook suffix: the feed reads live context/cost from the statusline.
-        self._feed.metrics = lambda: (
-            self._status.context_used,
-            self._status.context_window,
-            self._status.cost_usd,
-        )
         # The meter uses the model's real window from the catalog when known.
         with contextlib.suppress(Exception):  # unknown model — keep configured default
             self._status.context_window = self.catalog.get(config.llm.model).context_window
@@ -621,7 +521,9 @@ class TuiApp:
         self._status.model_elapsed_s = 0.0
         self._input_history.rebind(session)
         if self._input_area is not None:
-            self._input_area.history = self._input_history
+            # Keep the typed text; a reset makes the buffer reload history.
+            buffer = self._input_area.buffer
+            buffer.reset(document=buffer.document)
         self._status.session_name = session.name
         self._status.agent = self._agent_name
         if self._worker_manager is not None:
@@ -878,7 +780,10 @@ class TuiApp:
 
     def queued_prompts(self) -> tuple[list[MessageContent], list[MessageContent]]:
         """(steered, queued) pending prompt snapshots for ``/queue``."""
-        return (list(self._steer_queue._queue), list(self._input_queue._queue))
+        return (
+            list(self._steer_queue._queue),  # ty: ignore[missing-attribute]
+            list(self._input_queue._queue),  # ty: ignore[missing-attribute]
+        )
 
     # -- application construction -------------------------------------------
 
@@ -894,6 +799,7 @@ class TuiApp:
                     model=worker.session.meta.model or state.model,
                     context_used=worker.usage_totals.context_tokens,
                     context_window=self._worker_context_window(worker),
+                    focus=f"@{worker.agent} {worker.id[:8]}",
                 )
         text = render_statusline(state, self._theme, width=self._console.width)
         with self._console.capture() as capture:
@@ -903,19 +809,34 @@ class TuiApp:
     def _live_write(self, text: str) -> None:
         """Feed stream sink: append one token to the in-layout live region."""
         self._live_text += text
-        if self._live_buffer is not None:
-            self._live_buffer.set_document(
-                Document(self._live_text, cursor_position=len(self._live_text)),
-                bypass_readonly=True,
-            )
         self._invalidate()
 
     def _live_clear(self) -> None:
         """Feed stream clear: hide the live region (text flushed to scrollback)."""
         self._live_text = ""
-        if self._live_buffer is not None:
-            self._live_buffer.set_document(Document("", 0), bypass_readonly=True)
+        self._live_cache = None
         self._invalidate()
+
+    def _live_render(self) -> ANSI:
+        """The streamed text so far as Markdown, same styles as the final
+        flush, cut to its last ``LIVE_MAX_ROWS`` lines (so no jump at the end).
+        """
+        key = (self._live_text, self._console.width)
+        if self._live_cache is not None and self._live_cache[0] == key:
+            return self._live_cache[1]
+        out = StringIO()
+        Console(
+            file=out,
+            width=self._console.width,
+            force_terminal=self._console.is_terminal,
+            color_system=cast(Any, self._console.color_system),
+            no_color=self._console.no_color,
+            theme=RICH_THEME,
+        ).print(Markdown(self._live_text, code_theme=CODE_THEME), end="")
+        rows = out.getvalue().rstrip("\n").split("\n")
+        rendered = ANSI("\n".join(rows[-LIVE_MAX_ROWS:]))
+        self._live_cache = (key, rendered)
+        return rendered
 
     def _spawn(self, coro: Any) -> None:
         """Track a fire-and-forget submit task, surfacing any exception."""
@@ -930,23 +851,19 @@ class TuiApp:
         task.add_done_callback(_done)
 
     def _build_keybindings(self) -> KeyBindings:
+        # Registration order matters: for the same keys, later bindings win.
         kb = KeyBindings()
         approval_pending = Condition(lambda: self._approval.is_pending)
         question_pending = Condition(lambda: self._question.is_pending)
+        self._bind_approval_keys(kb, approval_pending)
+        self._bind_question_keys(kb, question_pending)
+        self._bind_navigation_keys(kb, ~approval_pending & ~question_pending)
+        self._bind_submit_keys(kb)
+        self._bind_editing_keys(kb)
+        return kb
 
-        def question_nav() -> bool:
-            # Arrows/space/tab drive the picker while the input is empty and
-            # the user is browsing options; once they start typing a custom
-            # answer (or pick the custom row) they should edit it normally.
-            pending = self._question.pending
-            return (
-                self._input_area is not None
-                and not self._input_area.buffer.text.strip()
-                and pending is not None
-                and not pending.custom
-            )
-
-        question_picker = question_pending & Condition(question_nav)
+    def _bind_approval_keys(self, kb: KeyBindings, approval_pending: Condition) -> None:
+        """y/a/n/Esc answer a pending tool approval."""
 
         @kb.add("y", filter=approval_pending)
         def _approve_once(event: Any) -> None:
@@ -967,6 +884,23 @@ class TuiApp:
         @kb.add("escape", filter=approval_pending)
         def _deny_escape(event: Any) -> None:
             self._resolve_approval(Deny())
+
+    def _bind_question_keys(self, kb: KeyBindings, question_pending: Condition) -> None:
+        """Arrows/space/Tab/Esc drive a pending ``ask_user`` question picker."""
+
+        def question_nav() -> bool:
+            # Arrows/space/tab drive the picker while the input is empty and
+            # the user is browsing options; once they start typing a custom
+            # answer (or pick the custom row) they should edit it normally.
+            pending = self._question.pending
+            return (
+                self._input_area is not None
+                and not self._input_area.buffer.text.strip()
+                and pending is not None
+                and not pending.custom
+            )
+
+        question_picker = question_pending & Condition(question_nav)
 
         @kb.add("up", filter=question_picker)
         def _question_up(event: Any) -> None:
@@ -994,6 +928,8 @@ class TuiApp:
             event.current_buffer.reset()
             self._invalidate()
 
+    def _bind_navigation_keys(self, kb: KeyBindings, no_prompt: Filter) -> None:
+        """Detail panel scrolling and Esc to close panels and completion menus."""
         detail_open = Condition(lambda: self._detail_run_id is not None)
 
         @kb.add("pageup", filter=detail_open)
@@ -1010,7 +946,7 @@ class TuiApp:
                 self._roster_window.vertical_scroll += 5
                 self._invalidate()
 
-        @kb.add("escape", filter=~approval_pending & ~question_pending)
+        @kb.add("escape", filter=no_prompt)
         def _close_completion_menu(event: Any) -> None:
             # Approval and question prompts own Escape while pending; an open
             # detail panel closes before anything else. Then dismiss the
@@ -1037,6 +973,9 @@ class TuiApp:
             text = buffer.document.text_before_cursor
             if text.startswith("/") and command_arg_context(buffer.document, self._commands):
                 self._no_match_dismissed = text  # dismiss the argument inert row
+
+    def _bind_submit_keys(self, kb: KeyBindings) -> None:
+        """Enter, Alt-Enter, newline, Ctrl-C/D, and Tab."""
 
         @kb.add("enter")
         def _enter(event: Any) -> None:
@@ -1120,6 +1059,9 @@ class TuiApp:
             else:
                 self.cycle_agent()
 
+    def _bind_editing_keys(self, kb: KeyBindings) -> None:
+        """Emacs-style kill/yank and Ctrl-G to edit in ``$EDITOR``."""
+
         @kb.add("c-k")
         def _ctrl_k(event: Any) -> None:
             buf = event.current_buffer
@@ -1170,8 +1112,6 @@ class TuiApp:
                 buf.cursor_position = len(edited)
 
             self._spawn(_edit())
-
-        return kb
 
     def _accept_completion(self, buffer: Buffer) -> None:
         """Fill in the highlighted completion (first when none) and close the menu.
@@ -1234,6 +1174,7 @@ class TuiApp:
         key = document.text_before_cursor
         if self._arg_rows_cache is not None and self._arg_rows_cache[0] == key:
             return command, args, partial, self._arg_rows_cache[1]
+        assert command.arg_completions is not None
         rows = command.arg_completions(self, args) or []
         self._arg_rows_cache = (key, rows)
         return command, args, partial, rows
@@ -1278,19 +1219,17 @@ class TuiApp:
         )
         toolbar = Window(
             content=FormattedTextControl(self._toolbar),
-            height=3,
+            height=2,
             dont_extend_height=True,
         )
-        # Live region above the chatbox: the in-progress streamed answer.
-        # Visible only while text is streaming; the window follows the buffer
-        # cursor, so it always shows the tail. Height grows with content up
-        # to a cap, keeping the app small when idle.
-        self._live_buffer = Buffer(read_only=True)
+        # Live region above the chatbox: the in-progress streamed answer,
+        # rendered as Markdown and cut to its tail. Visible only while text
+        # is streaming; height grows with content up to a cap.
         live_window = Window(
-            BufferControl(self._live_buffer, focusable=False),
-            wrap_lines=True,
+            FormattedTextControl(self._live_render),
+            wrap_lines=False,
             dont_extend_height=True,
-            height=Dimension(min=1, max=10),
+            height=Dimension(min=1, max=LIVE_MAX_ROWS),
         )
         live_area = ConditionalContainer(live_window, Condition(lambda: bool(self._live_text)))
         # Agent roster / detail panel: compact rows above the composer while
@@ -1305,7 +1244,31 @@ class TuiApp:
         # The chatbox: a framed input area directly above the statusline.
         # Enter submits the text into the transcript above (see _enter).
         self._chatbox = Frame(self._input_area, title="message")
-        buffer = self._input_area.buffer
+        picker_panel = self._build_picker_panel(self._input_area.buffer)
+        app = Application(
+            layout=Layout(HSplit([live_area, roster_area, self._chatbox, picker_panel, toolbar])),
+            style=Style.from_dict(
+                {
+                    "picker-menu": f"bg:{PICKER_MENU_BG} {self._theme.muted}",
+                    "picker-menu frame.border": self._theme.muted,
+                    "picker-menu.command": self._theme.text,
+                    "picker-menu.selected": f"{self._theme.accent} bold",
+                    "picker-menu cursor-line": f"bg:{PICKER_MENU_SELECTED_BG}",
+                }
+            ),
+            key_bindings=self._build_keybindings(),
+            full_screen=False,
+            mouse_support=False,
+            paste_mode=True,  # bracketed paste: multiline pastes never submit
+            input=input,
+            output=output,
+        )
+        if isinstance(app.input, Vt100Input):
+            self._patch_vt100_parser(app.input)
+        return app
+
+    def _build_picker_panel(self, buffer: Buffer) -> ConditionalContainer:
+        """The themed dropdown for completions and ``ask_user`` questions."""
 
         @Condition
         def picker_menu_visible() -> bool:
@@ -1346,7 +1309,7 @@ class TuiApp:
                 label = f"/{no_match[0].name}"
             return f" {label}  {count} {'match' if count == 1 else 'matches'}"
 
-        def menu_rows() -> list[tuple[str, str]]:
+        def menu_rows() -> StyleAndTextTuples:
             if self._question.is_pending:
                 pending = self._question.pending
                 question = self._question.current()
@@ -1397,7 +1360,7 @@ class TuiApp:
                     return question_hint(question, pending.custom)
             return " ↑↓ navigate  Enter/Tab select  Esc close"
 
-        picker_panel = ConditionalContainer(
+        return ConditionalContainer(
             Frame(
                 HSplit(
                     [
@@ -1421,77 +1384,12 @@ class TuiApp:
             ),
             picker_menu_visible,
         )
-        app = Application(
-            layout=Layout(HSplit([live_area, roster_area, self._chatbox, picker_panel, toolbar])),
-            style=Style.from_dict(
-                {
-                    "picker-menu": f"bg:{PICKER_MENU_BG} {self._theme.muted}",
-                    "picker-menu frame.border": self._theme.muted,
-                    "picker-menu.command": self._theme.text,
-                    "picker-menu.selected": f"{self._theme.accent} bold",
-                    "picker-menu cursor-line": f"bg:{PICKER_MENU_SELECTED_BG}",
-                }
-            ),
-            key_bindings=self._build_keybindings(),
-            full_screen=False,
-            mouse_support=False,
-            paste_mode=True,  # bracketed paste: multiline pastes never submit
-            input=input,
-            output=output,
-        )
-        if isinstance(app.input, Vt100Input):
-            parser = app.input.vt100_parser
-            get_match = parser._get_match
-            feed_key = parser.feed_key_callback
-            xterm_alt = False
 
-            def match_xterm_unicode(sequence: str):
-                match = get_match(sequence)
-                if match is not None:
-                    return match
-                modified = re.fullmatch(r"\x1b\[27;([234]);([0-9]{1,7})~", sequence)
-                if modified:
-                    code = int(modified[2])
-                    if 127 < code <= 0x10FFFF and chr(code).isprintable():
-                        char = chr(code)
-                        return char if modified[1] == "2" else (Keys.Escape, char)
-                # Num/Caps Lock never matters; Shift only changes keys we do not
-                # bind (Shift+Backspace acts as Backspace). Alt+F-key is Esc then F-key.
-                for mask in (_LOCK_BITS, _SHIFT_BIT, _ALT_BIT):
-                    stripped = _drop_modifiers(sequence, mask)
-                    if stripped is None:
-                        continue
-                    if len(stripped) == 1:
-                        base = get_match(stripped) or stripped
-                    else:
-                        base = match_xterm_unicode(stripped)
-                    if base is None:
-                        return None
-                    if mask != _ALT_BIT:
-                        return base
-                    ok = isinstance(base, str) or (isinstance(base, Keys) and base != Keys.Ignore)
-                    return (Keys.Escape, base) if ok else Keys.Ignore
-                # Any other chord (Ctrl+1, Super+x...) is unbound: swallow it, not as text.
-                return Keys.Ignore if _CSI_KEY_RE.fullmatch(sequence) else None
+    def _patch_vt100_parser(self, vt100_input: Vt100Input) -> None:
+        patch_vt100_parser(vt100_input, self._on_key_mode_report)
 
-            def normalize_xterm_shift(key: KeyPress) -> None:
-                nonlocal xterm_alt
-                if key.key == Keys.Ignore and key.data.startswith("\x1b[>4;"):
-                    self._key_mode_restore = "\x1b[<u" + key.data
-                    return
-                if xterm_alt:
-                    xterm_alt = False
-                    if len(key.key) == 1 and not key.data:
-                        key = KeyPress(key.key, key.key)
-                elif key.key == Keys.Escape and key.data.startswith(("\x1b[27;3;", "\x1b[27;4;")):
-                    xterm_alt = True
-                if key.data.startswith("\x1b[") and len(key.key) == 1:
-                    key = KeyPress(key.key, key.key)
-                feed_key(key)
-
-            parser._get_match = match_xterm_unicode
-            parser.feed_key_callback = normalize_xterm_shift
-        return app
+    def _on_key_mode_report(self, restore: str) -> None:
+        self._key_mode_restore = restore
 
     # -- the driver -----------------------------------------------------------
 
@@ -1579,7 +1477,7 @@ class TuiApp:
             if status.state == "connected":
                 self._feed.info(f"mcp {status.name}: connected · {status.tools} tools")
             elif status.state == "failed":
-                self._feed.info(f"mcp {status.name}: failed — {status.error or 'connect error'}")
+                self._feed.info(f"mcp {status.name}: failed · {status.error or 'connect error'}")
 
     def set_catalog(self, catalog: Any, *, origin: str, count: int) -> None:
         """Bind the live-fetched model catalog after the chat has opened.
@@ -1605,11 +1503,21 @@ class TuiApp:
 
     async def _spinner_loop(self) -> None:
         """Advance the spinner and refresh branch/statusline/queue title."""
+        tick = 0
         while True:
             await asyncio.sleep(SPINNER_INTERVAL_S)
+            if self._status.state is StatusLineState.IDLE:
+                self._turn_started = None
+            else:
+                now = time.monotonic()
+                if self._turn_started is None:
+                    self._turn_started = now
+                self._status.turn_elapsed_s = now - self._turn_started
             if self._status.state is StatusLineState.RUNNING:
                 self._status.spinner_frame += 1
-            self._status.git = await self._git.get(self._cwd)
+            if tick % GIT_REFRESH_TICKS == 0:
+                self._status.git = await self._git.get(self._cwd)
+            tick += 1
             # The runner drains the queues mid-turn; keep counts/title live.
             self._sync_queue_status()
 
@@ -1684,11 +1592,12 @@ class TuiApp:
                     return
                 self._input_history.append_string(text)
                 self._feed.user_message(f"[@{worker.agent}] {text}")
+                assert self._worker_manager is not None
                 await self._worker_manager.send(worker.id, prompt, steer, from_human=True)
                 self._feed.info(f"sent to @{worker.agent} ({worker.id[:8]})")
                 return
             if self.loop_running():
-                self._feed.info("a plan loop is running — /loop stop first")
+                self._feed.info("a plan loop is running · /loop stop first")
                 return
             mentions, cleaned = parse_mentions(text, self._runtime.agents)
             invocable = {a.name for a in self._runtime.agents.subagents()}
@@ -2084,12 +1993,14 @@ class TuiApp:
     def cancel_turn(self) -> bool:
         """Cancel the in-flight turn (Ctrl-C); ``True`` if one was cancelled."""
         if self._turn_running():
+            assert self._turn_task is not None
             self._root_stopped = True
             self._turn_task.cancel()
             return True
         return False
 
     async def _stop_viewed_worker(self, worker_id: str) -> None:
+        assert self._worker_manager is not None
         await self._worker_manager.stop(worker_id)
         await self._fire_hook(INTERRUPT)
         self._invalidate()
@@ -2098,6 +2009,7 @@ class TuiApp:
         """Cancel a non-turn action (plan loop, ``!cmd`` shell-out); ``True``
         if one was cancelled. Checked by Ctrl-C after :meth:`cancel_turn`."""
         if self.loop_running():
+            assert self._loop_task is not None
             self._loop_task.cancel()
             return True
         if self._shell_task is not None and not self._shell_task.done():
@@ -2115,8 +2027,6 @@ class TuiApp:
         return None
 
     def _sync_queue_status(self) -> None:
-        self._status.queued = self._input_queue.qsize()
-        self._status.steered = self._steer_queue.qsize()
         if self._chatbox is not None:
             self._chatbox.title = self._chatbox_title()
         self._invalidate()
@@ -2143,7 +2053,7 @@ class TuiApp:
         return recipient if not parts else recipient + " · " + " · ".join(parts)
 
     async def _run_turn(self, text: MessageContent, *, overlay: str | None = None) -> None:
-        message: dict[str, Any] = {"role": "user", "content": text}
+        message: ChatMessage = {"role": "user", "content": text}
         self._history.append(message)
         self._store.append_message(self._session, message)
         # Live context growth: the submitted message joins the next prompt.
@@ -2196,7 +2106,7 @@ class TuiApp:
                 elapsed_s=result.elapsed_s,
             )
             if result.stop_reason == "context_overflow":
-                self._feed.error("context full even after compaction — /compact or /new")
+                self._feed.error("context full even after compaction · /compact or /new")
         if self._pending_review is not None:
             self._feed.review(self._pending_review.model, self._pending_review.feedback)
             self._pending_review = None
@@ -2251,15 +2161,15 @@ class TuiApp:
         """``/loop``: run a plan loop over this session in the background."""
         command = self._take_command_input()
 
-        async def run_iteration(prompt: str) -> str:
+        async def run_iteration(text: str) -> str:
             nonlocal command
-            prompt = await self._guard_prompt(prompt)
+            prompt = await self._guard_prompt(text)
             if prompt is None:
                 raise _PromptBlocked
             if command is not None:
                 self._input_history.append_string(command)
                 command = None
-            message: dict[str, Any] = {"role": "user", "content": prompt}
+            message: ChatMessage = {"role": "user", "content": prompt}
             self._history.append(message)
             self._store.append_message(self._session, message)
             self._feed.stream_start()
@@ -2298,7 +2208,7 @@ class TuiApp:
                 self._feed.info(f"loop done: plan complete after {result.iterations} iteration(s)")
             elif result.stop_reason == "max_iterations":
                 self._feed.info(
-                    f"loop stopped: max iterations ({result.iterations}) — "
+                    f"loop stopped: max iterations ({result.iterations}) · "
                     f"remaining: {', '.join(result.remaining)}"
                 )
             else:
@@ -2315,7 +2225,12 @@ class TuiApp:
         app = self
 
         class GuardedRunner(AgentRunner):
-            async def run(self, messages: list[dict[str, Any]], **kwargs: Any) -> Any:
+            async def run(
+                self,
+                messages: Sequence[Mapping[str, Any]],
+                on_event: OnEvent | None = None,
+                **kwargs: Any,
+            ) -> RunResult:
                 nonlocal command
                 prompt = await app._guard_prompt(messages[-1]["content"])
                 if prompt is None:
@@ -2323,8 +2238,8 @@ class TuiApp:
                 if command is not None:
                     app._input_history.append_string(command)
                     command = None
-                messages[-1] = {"role": "user", "content": prompt}
-                return await super().run(messages, **kwargs)
+                messages = [*messages[:-1], {"role": "user", "content": prompt}]
+                return await super().run(messages, on_event, **kwargs)
 
         def factory() -> AgentRunner:
             # Fresh runner per phase; no session binding → chain is a side
@@ -2385,7 +2300,13 @@ class TuiApp:
             self._activity(f"running {event.name}")
         elif isinstance(event, ToolResult):
             self._status.context_used += self._estimate(event.content)
-            self._feed.tool_result(event.name, event.content, event.is_error)
+            summary = event.metadata.get("summary") if event.metadata else None
+            self._feed.tool_result(
+                event.name,
+                event.content,
+                event.is_error,
+                summary=summary if isinstance(summary, str) else None,
+            )
             run_id = str(event.metadata.get("run_id") or "") if event.metadata else ""
             if run_id:
                 # A finished task tool run: pair its answer with the roster entry.
@@ -2402,7 +2323,6 @@ class TuiApp:
             self._feed.user_message(describe_content(event.content))
             self._sync_queue_status()
         elif isinstance(event, LlmCall):
-            self._feed.llm_call(event.model, event.turn)
             self._activity("thinking")
         elif isinstance(event, LlmResponse):
             self._status.input_tokens += event.input_tokens
@@ -2432,7 +2352,7 @@ class TuiApp:
         elif isinstance(event, CompactionStarted):
             self._feed.info(
                 f"context near the window ({event.context_tokens}/{event.threshold} tokens) "
-                "— compacting…"
+                "· compacting…"
             )
         elif isinstance(event, CompactionFinished):
             self._feed.info(f"compacted into a {event.summary_chars}-char summary")

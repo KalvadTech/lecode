@@ -11,7 +11,7 @@ yields ``None`` and the run completes without a review.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,7 +29,7 @@ class ReviewOutcome:
     usage: dict[str, Any] | None = None
 
 
-def message_text(message: dict[str, Any]) -> str:
+def message_text(message: Mapping[str, Any]) -> str:
     """The text of a message, whether plain or content parts."""
     content = message.get("content")
     if isinstance(content, list):
@@ -40,7 +40,7 @@ def message_text(message: dict[str, Any]) -> str:
     return str(content or "").strip()
 
 
-def user_request(messages: list[dict[str, Any]]) -> str:
+def user_request(messages: Sequence[Mapping[str, Any]]) -> str:
     """The request under review: the last user message's text."""
     for message in reversed(messages):
         if message.get("role") == "user":

@@ -113,7 +113,7 @@ def test_memory_report_uses_runtime_project_root(env):
 
 def test_session_step_new_and_resumed(env):
     steps, session, _store, runtime, loaded, spec = _make(env, name="fresh")
-    assert steps[0].detail == "fresh — new session"
+    assert steps[0].detail == "fresh · new session"
     # resumed shows the message count
     store2 = SessionStore()
     session2 = store2.open(session.meta.id)
@@ -258,7 +258,7 @@ def test_mcp_step_live_statuses(env):
     assert mcp.status == WARN  # one server failed
     assert "web: connected · 3 tools" in mcp.detail
     assert "docs: connected · 2 tools" in mcp.detail
-    assert "mine: failed — TimeoutError: connect" in mcp.detail
+    assert "mine: failed · TimeoutError: connect" in mcp.detail
     assert "off: disabled" in mcp.detail
 
 
@@ -346,8 +346,8 @@ def test_interactive_startup_prints_loading_screen(env, monkeypatch, capsys):
     # ASCII banner up front, then progressive step lines
     assert "██╗" in out
     assert "by Kalvad" in out
-    assert "config" in out and "provider" in out and "session" in out
-    assert out.index("██╗") < out.index("provider")  # banner before the steps
+    assert "ready" in out and "loading-test" in out and "tools" in out
+    assert out.index("██╗") < out.index("ready")  # banner before the summary
 
 
 async def _fake_name_prompt(store):
@@ -427,57 +427,52 @@ def test_progressive_banner_prints_immediately():
     assert "by Kalvad" in text
 
 
-def test_banner_shows_splash_and_gradient():
+def test_banner_byline_and_gradient():
     from lecode.tui.loading import print_banner
 
     out = io.StringIO()
     console = Console(
         file=out, force_terminal=True, color_system="truecolor", no_color=False, width=100
     )
-    print_banner(console, THEME, splash="test splash")
+    print_banner(console, THEME)
     raw = out.getvalue()
     text = Text.from_ansi(raw).plain
     assert "by Kalvad" in text
-    assert "test splash" in text
+    assert " — " not in text  # no random tagline
     # the banner is colored per column — leftmost glyph is the deep-purple endpoint
     assert "38;2;124;58;237" in raw  # #7c3aed as an ANSI truecolor escape
 
 
-def test_banner_random_splash_is_one_of_the_known_ones():
-    from lecode.tui.loading import _SPLASHES, print_banner
-
-    out = io.StringIO()
-    console = Console(file=out, force_terminal=False, no_color=True, width=100)
-    print_banner(console, THEME)
-    text = out.getvalue()
-    assert any(splash in text for splash in _SPLASHES)
-
-
-def test_progressive_steps_append_in_order():
-    from lecode.tui.loading import LoadingProgress, LoadStep
+def test_progressive_steps_collapse_into_ready_line():
+    from lecode.tui.loading import SKIP, WARN, LoadingProgress, LoadStep
 
     console, out = _record_console()
     progress = LoadingProgress(console)
     progress.banner()
     progress.step(LoadStep("config", "defaults (no config file)"))
-    progress.pending("models", "fetching live from openrouter…")
-    progress.step(LoadStep("models", "427 fetched live from the provider"))
+    progress.step(LoadStep("session", "fix-auth · new session"))
+    progress.step(LoadStep("hooks", "none configured", SKIP))
+    progress.step(LoadStep("tools", "42 tools"))
+    assert "config" not in out.getvalue()  # quiet until finish
+    progress.step(LoadStep("models", "unavailable (fetch failed)", WARN))
+    progress.finish()
     text = out.getvalue()
-    assert "✓ config" in text
-    assert "… models" in text  # pending line shown while the fetch runs
-    assert text.index("… models") < text.index("427 fetched")
-    # banner comes before any step
-    assert text.index("██╗") < text.index("✓ config")
+    lines = [ln for ln in text.splitlines() if ln.startswith(" ")]
+    assert lines[-2].startswith(" ! models") and "unavailable" in lines[-2]
+    ready = " ".join(lines[-1].split())
+    assert ready == "✓ ready fix-auth · new session · 42 tools · /doctor for details"
+    assert "config" not in text and "hooks" not in text
+    assert text.index("██╗") < text.index("! models")
 
 
-def test_progressive_step_multiline_detail_indented():
-    from lecode.tui.loading import LoadingProgress, LoadStep
+def test_progressive_step_multiline_warning_indented():
+    from lecode.tui.loading import WARN, LoadingProgress, LoadStep
 
     console, out = _record_console()
-    LoadingProgress(console).step(LoadStep("provider", "openrouter · url\nmodel gpt · no key"))
+    LoadingProgress(console).step(LoadStep("mcp", "a: failed · x\nb: connected", WARN))
     lines = out.getvalue().splitlines()
-    assert lines[0].startswith(" ✓ provider")
-    assert lines[1].startswith(" " * 4) and "model gpt" in lines[1]
+    assert lines[0].startswith(" ! mcp")
+    assert lines[1].startswith(" " * 4) and "b: connected" in lines[1]
 
 
 def test_progressive_never_raises(monkeypatch):
@@ -495,3 +490,4 @@ def test_progressive_never_raises(monkeypatch):
     )
     progress.step(LoadStep("config", "x"))  # no exception
     progress.step(None)  # nothing to report: fine
+    progress.finish()  # no exception

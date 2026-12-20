@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from io import StringIO
 from typing import Any
 
 import pytest
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
-from rich.console import Console
 from tests.fakes import FakeProvider
+from tests.tui_helpers import build_tui_app, wait_for
 
-from lecode.agent.builder import build_runtime
 from lecode.agent.tools.base import Tool, ToolContext, ToolRegistry, ToolResult
 from lecode.config.models import Config, PermissionRule
 from lecode.permission import (
@@ -23,7 +21,6 @@ from lecode.permission import (
     SessionPermissions,
 )
 from lecode.session.storage import SessionStore
-from lecode.tui.app import TuiApp
 from lecode.tui.permission import ApprovalPrompt, approval_prompt_text
 from lecode.tui.statusline import StatusLineState
 
@@ -181,7 +178,14 @@ def test_approval_prompt_text():
     assert "allow bash 'ls -la'?" in text
     assert "(y)once" in text and "(a)lways" in text and "(n)deny" in text
     long_target = "x" * 100
-    assert "…" in approval_prompt_text("bash", long_target)
+    long_text = approval_prompt_text("bash", long_target)
+    assert "…" not in long_text
+    assert long_text.splitlines() == [
+        "allow bash? (y)once (a)lways (n)deny, ESC denies",
+        "    " + long_target,
+    ]
+    multi = approval_prompt_text("bash", "echo a\necho b")
+    assert multi.splitlines()[1:] == ["    echo a", "    echo b"]
 
 
 async def test_approval_prompt_request_resolve_cancel():
@@ -304,27 +308,8 @@ def make_app(tmp_path, monkeypatch, script):
     config.notifications.enabled = False  # never play sounds in tests
     # the two modes never Ask by themselves; gate bash with an ask rule
     config.permissions.rules.ask["bash"] = [PermissionRule(pattern="*")]
-    store = SessionStore()
-    session = store.create("s", tmp_path, model=config.llm.model)
-    runtime = build_runtime(config, tmp_path, session=session, store=store)
-    out = StringIO()
-    app = TuiApp(
-        config,
-        runtime,
-        FakeProvider(script),
-        session,
-        store,
-        console=Console(record=True, file=out, width=200),
-    )
+    app, out = build_tui_app(tmp_path, FakeProvider(script), config)
     return app, out
-
-
-async def wait_for(cond, timeout=5.0):
-    for _ in range(int(timeout / 0.01)):
-        if cond():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("condition not met within timeout")
 
 
 async def test_request_approval_renders_and_restores_state(tmp_path, monkeypatch):

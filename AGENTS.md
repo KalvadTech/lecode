@@ -8,7 +8,8 @@
   ```sh
   uv run ruff check
   uv run ruff format --check
-  uv run python -m pytest
+  uv run ty check
+  uv run python -m pytest --cov
   ```
 - Focused test: `uv run python -m pytest tests/test_agent_builder.py`; append
   `::test_read_only_mode_denies_writes` to run one case.
