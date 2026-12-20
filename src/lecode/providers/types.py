@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any, Literal, Required, TypedDict
+from typing import Any, Literal, Protocol, Required, TypedDict
 
 
 class TextPart(TypedDict, total=False):
@@ -60,6 +60,24 @@ class ChatMessage(TypedDict, total=False):
     tool_calls: list[ToolCallDict]
     tool_call_id: str  # for role="tool" results
     name: str
+
+
+class ChatProvider(Protocol):
+    """The provider seam the agent loop streams through.
+
+    :class:`~lecode.providers.openai_compat.ChatClient`,
+    :class:`~lecode.providers.budget.BudgetedProvider`, and test fakes qualify.
+    """
+
+    def stream_chat(
+        self,
+        messages: list[ChatMessage],
+        model: str,
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        reasoning_effort: str | None = None,
+        max_tokens: int | None = None,
+    ) -> AsyncIterator[StreamEvent]: ...
 
 
 @dataclass(frozen=True)
@@ -127,20 +145,25 @@ async def collect(stream: AsyncIterator[StreamEvent]) -> CompletedMessage:
     usage: dict[str, Any] | None = None
     finish_reason: str | None = None
 
-    async for event in stream:
-        if isinstance(event, TokenDelta):
-            text_parts.append(event.text)
-        elif isinstance(event, ReasoningDelta):
-            reasoning_parts.append(event.text)
-        elif isinstance(event, ToolCallDelta):
-            call = calls.setdefault(event.index, {"id": "", "name": "", "arguments": ""})
-            call["id"] += event.id
-            call["name"] += event.name
-            call["arguments"] += event.arguments_chunk
-        elif isinstance(event, Usage):
-            usage = event.usage
-        elif isinstance(event, Done):
-            finish_reason = event.finish_reason
+    try:
+        async for event in stream:
+            if isinstance(event, TokenDelta):
+                text_parts.append(event.text)
+            elif isinstance(event, ReasoningDelta):
+                reasoning_parts.append(event.text)
+            elif isinstance(event, ToolCallDelta):
+                call = calls.setdefault(event.index, {"id": "", "name": "", "arguments": ""})
+                call["id"] += event.id
+                call["name"] += event.name
+                call["arguments"] += event.arguments_chunk
+            elif isinstance(event, Usage):
+                usage = event.usage
+            elif isinstance(event, Done):
+                finish_reason = event.finish_reason
+    except BaseException as exc:
+        if isinstance(usage, dict):
+            exc.usage = {**usage, "incomplete": True}  # ty: ignore[missing-attribute]
+        raise
 
     tool_calls: list[ToolCallDict] = [
         {

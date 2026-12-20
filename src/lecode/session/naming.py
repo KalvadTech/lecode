@@ -1,8 +1,8 @@
 """Session naming rules.
 
-Interactive startup requires a name (validated non-empty); duplicates are
-suffixed ``-2``, ``-3``, … Headless mode uses :func:`auto_name`. The TUI
-prompt loops on :func:`validate_name`; aborting is the TUI's job.
+Names are validated and duplicates are suffixed ``-2``, ``-3``, … Headless
+and nameless interactive sessions use :func:`auto_name`. Interactive sessions
+can use an explicit ``--name`` or generate a title from the first message.
 """
 
 from __future__ import annotations

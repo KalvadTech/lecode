@@ -9,10 +9,10 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 #: Current on-disk schema version. Bump when adding a migration.
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 ThinkingLevel = Literal["none", "low", "medium", "high"]
 AuthPolicy = Literal["auto", "required", "none"]
@@ -42,6 +42,8 @@ class LlmConfig(BaseModel):
     api_key: str | None = None
     base_url: str | None = None
     thinking: ThinkingLevel = "medium"
+    # Run-only headers from --header; excluded from the config schema and serialization.
+    _cli_headers: dict[str, str] = PrivateAttr(default_factory=dict)
     connect_timeout_s: float = 10.0
     read_timeout_s: float = 300.0
     auth_policy: AuthPolicy = "auto"
@@ -55,9 +57,8 @@ class CompactionConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     enabled: bool = True
-    buffer_tokens: int = 20000
-    on_overflow: Literal["continue", "pause"] = "continue"
-    mid_turn_threshold: float | None = None
+    buffer_tokens: int = Field(default=20000, ge=1)
+    mid_turn_threshold: float | None = Field(default=None, gt=0)
 
 
 class AgentConfig(BaseModel):
@@ -80,6 +81,14 @@ class ToolsConfig(BaseModel):
 
     enabled: dict[str, bool] = Field(default_factory=dict)
     allowlist: list[str] = Field(default_factory=list)
+
+
+class WorktreeConfig(BaseModel):
+    """``[worktree]``: integration checks; empty requires explicit human approval."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    validation: list[str] = Field(default_factory=list)
 
 
 class UiConfig(BaseModel):
@@ -131,12 +140,14 @@ class PermissionsConfig(BaseModel):
 
 
 class NotificationsConfig(BaseModel):
-    """``[notifications]`` — audio notifications."""
+    """``[notifications]`` — sound and desktop notifications."""
 
     model_config = ConfigDict(extra="ignore")
 
     enabled: bool = True
     volume: float = Field(default=0.5, ge=0.0, le=1.0)
+    sound: bool = True
+    desktop: bool = True
     on_finish: bool = True
     on_error: bool = True
     on_approval: bool = True
@@ -157,14 +168,18 @@ class McpServerConfig(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    transport: Literal["stdio", "http"] = "stdio"
+    transport: Literal["stdio", "http", "sse"] = "stdio"
     # stdio
     command: str | None = None
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
-    # http
+    # http / sse
     url: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
+    #: ``"oauth"`` enables the SDK's OAuth 2.1 flow (discovery, dynamic client
+    #: registration, PKCE). ``None`` keeps static ``headers`` (bearer token)
+    #: authentication. Only meaningful with ``transport = "http"`` or ``"sse"``.
+    auth: Literal["oauth"] | None = None
     # common
     timeout_s: float = 30.0
     enabled: bool = True
@@ -175,9 +190,10 @@ class McpConfig(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    enable_exa: bool = True
-    enable_context7: bool = False
     servers: dict[str, McpServerConfig] = Field(default_factory=dict)
+    #: Defer servers exposing more tools than this behind ``tool_search``
+    #: (their definitions leave every request until activated); 0 disables.
+    tool_search_threshold: int = 20
 
 
 class LspServerOverride(BaseModel):
@@ -199,12 +215,14 @@ class LspConfig(BaseModel):
 
 
 class MemoryConfig(BaseModel):
-    """``[memory]`` — persistent Markdown memory store."""
+    """``[memory]`` — Markdown and optional source-backed durable learning."""
 
     model_config = ConfigDict(extra="ignore")
 
     enabled: bool = True
     max_bytes: int = 32768
+    auto_learn: bool = Field(default=False, strict=True)
+    facts_max_bytes: int = Field(default=8192, ge=0, le=65536, strict=True)
 
 
 class PierreConfig(BaseModel):
@@ -248,6 +266,7 @@ class CustomProvider(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     base_url: str
+    api_key: str | None = None
     api_key_env: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
     auth_policy: AuthPolicy = "auto"
@@ -263,6 +282,7 @@ class Config(BaseModel):
     compaction: CompactionConfig = Field(default_factory=CompactionConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    worktree: WorktreeConfig = Field(default_factory=WorktreeConfig)
     ui: UiConfig = Field(default_factory=UiConfig)
     permissions: PermissionsConfig = Field(default_factory=PermissionsConfig)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)

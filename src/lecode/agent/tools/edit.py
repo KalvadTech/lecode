@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from lecode.agent.tools.base import Tool, ToolContext, ToolResult
+from lecode.agent.tools.base import Tool, ToolContext, ToolResult, change_summary
 from lecode.agent.tools.read import line_anchor
 from lecode.lsp.tool import diagnostics_section
 
@@ -150,7 +150,10 @@ class EditTool(Tool):
             return ToolResult(f"error: {error}", is_error=True)
         path.write_text(new_content or "", encoding="utf-8")
         result = f"edited {path} ({engine} engine)"
-        return ToolResult(result + await diagnostics_section(ctx, path))
+        return ToolResult(
+            result + await diagnostics_section(ctx, path),
+            metadata={"summary": change_summary(path, ctx.cwd, content, new_content or "")},
+        )
 
 
 def make_tool() -> Tool:

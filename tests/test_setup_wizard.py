@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import stat
 import tomllib
 
@@ -89,21 +90,35 @@ async def test_wizard_config_file_is_owner_only(cfg_dir, clean_home):
     assert mode == 0o600
 
 
-async def test_wizard_custom_provider_asks_base_url(cfg_dir, clean_home):
-    session = FakeSession(["custom", "https://llm.local/v1", "local-key", "2", "n"])
+async def test_wizard_custom_provider_writes_named_entry(cfg_dir, clean_home):
+    session = FakeSession(["custom", "local", "https://llm.local/v1", "local-key", "2", "n"])
     await run_wizard(session, home=clean_home)
     raw = tomllib.loads((cfg_dir / "config.toml").read_text())
-    assert raw["llm"]["provider"] == "custom"
-    assert raw["llm"]["base_url"] == "https://llm.local/v1"
+    assert raw["llm"]["provider"] == "local"
     assert raw["llm"]["model"] == "openai/gpt-5-mini"  # pick 2
+    assert "api_key" not in raw["llm"]
+    assert raw["custom_providers"]["local"] == {
+        "base_url": "https://llm.local/v1",
+        "api_key": "local-key",
+    }
 
 
-async def test_wizard_base_url_validated(cfg_dir, clean_home):
-    session = FakeSession(["2", "ftp://nope", "https://ok.example/v1", "", "1", ""])
+async def test_wizard_custom_provider_base_url_validated(cfg_dir, clean_home):
+    session = FakeSession(["2", "local", "ftp://nope", "https://ok.example/v1", "", "1", ""])
     await run_wizard(session, home=clean_home)
     raw = tomllib.loads((cfg_dir / "config.toml").read_text())
-    assert raw["llm"]["base_url"] == "https://ok.example/v1"
-    assert "api_key" not in raw["llm"]  # custom tolerates an empty key
+    assert raw["custom_providers"]["local"]["base_url"] == "https://ok.example/v1"
+    assert "api_key" not in raw["custom_providers"]["local"]
+
+
+async def test_wizard_custom_provider_name_validated(cfg_dir, clean_home):
+    session = FakeSession(
+        ["custom", "openrouter", "gemini", "https://gemini.example/v1", "k", "1", ""]
+    )
+    await run_wizard(session, home=clean_home)
+    raw = tomllib.loads((cfg_dir / "config.toml").read_text())
+    assert raw["llm"]["provider"] == "gemini"
+    assert "openrouter" not in raw["custom_providers"]
 
 
 async def test_wizard_key_required_loops_until_nonempty(cfg_dir, clean_home):
@@ -136,12 +151,35 @@ def test_build_config_minimal_shape():
     }
 
 
+def test_build_config_named_custom_provider():
+    raw = build_config(
+        {
+            "provider": "custom",
+            "provider_name": "gemini",
+            "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "api_key": "gk",
+            "model": "gemini-2.5-flash",
+            "notifications": False,
+        }
+    )
+    assert raw["llm"]["provider"] == "gemini"
+    assert raw["llm"]["model"] == "gemini-2.5-flash"
+    assert "api_key" not in raw["llm"]
+    assert "base_url" not in raw["llm"]
+    assert raw["custom_providers"]["gemini"] == {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "api_key": "gk",
+    }
+
+
 async def test_model_menu_shows_context_and_price(cfg_dir, clean_home, capsys):
     session = FakeSession(["1", "sk-or-key", "2", "", "n"])
     answers = await gather_answers(session, home=clean_home)
     menu = capsys.readouterr().out
-    assert "1) deepseek/deepseek-v4-flash-0731 — ctx 1.3M · $0.065/M in · $0.18/M out" in menu
-    assert "3) z-ai/glm-5.2 — ctx 1.0M · $0.966/M in · $3.036/M out" in menu
+    # a numbered table with context and per-million price columns
+    assert re.search(r"#\s+Model\s+Context\s+In \$/M\s+Out \$/M", menu)
+    assert re.search(r"1\s+deepseek/deepseek-v4-flash-0731\s+1\.3M\s+\$0\.065\s+\$0\.18", menu)
+    assert re.search(r"3\s+z-ai/glm-5\.2\s+1\.0M\s+\$0\.966\s+\$3\.036", menu)
     assert answers["model"] == "openai/gpt-5-mini"  # pick 2, bare id returned
 
 
@@ -258,7 +296,7 @@ def test_setup_runs_wizard_and_exits(cfg_dir, monkeypatch):
         called.append(True)
         return config_dir() / "config.toml"
 
-    monkeypatch.setattr("lecode.cli.run_wizard", fake_wizard)
+    monkeypatch.setattr("lecode.setup_wizard.run_wizard", fake_wizard)
     assert run_setup() == 0
     assert called == [True]
 
@@ -271,7 +309,7 @@ def test_setup_cancelled_exits_1(cfg_dir, monkeypatch):
     async def cancelled():
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("lecode.cli.run_wizard", cancelled)
+    monkeypatch.setattr("lecode.setup_wizard.run_wizard", cancelled)
     assert run_setup() == 1
 
 
@@ -318,20 +356,17 @@ def _patch_past_offer(monkeypatch, offered):
         def __init__(self, *args, **kwargs):
             pass
 
-        def set_catalog(self, *args, **kwargs):
-            pass
-
     async def fake_run_tui(tui, client, background=None):
         return 0
 
-    monkeypatch.setattr("lecode.cli.offer_first_run_setup", fake_offer)
-    monkeypatch.setattr("lecode.cli.TuiApp", FakeTui)
+    monkeypatch.setattr("lecode.setup_wizard.offer_first_run_setup", fake_offer)
+    monkeypatch.setattr("lecode.tui.app.TuiApp", FakeTui)
     monkeypatch.setattr("lecode.cli._run_tui", fake_run_tui)
     monkeypatch.setattr("lecode.cli.build_provider", lambda config, api_key=None: object())
 
 
 def test_interactive_first_run_offers_setup(tmp_path, monkeypatch):
-    """No config + tty → the offer runs before the session-name prompt."""
+    """No config + tty → the offer runs before the TUI starts."""
     from lecode.cli import run_interactive
 
     monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
@@ -403,6 +438,7 @@ def test_import_from_pi_custom_provider(tmp_path):
     )
     assert import_from_pi(tmp_path) == {
         "provider": "custom",
+        "provider_name": "local",
         "base_url": "http://localhost:1234/v1",
         "api_key": "local-key",
         "model": "qwen3",
@@ -445,6 +481,7 @@ def test_import_from_opencode_custom_base_url(tmp_path):
     )
     assert import_from_opencode(tmp_path) == {
         "provider": "custom",
+        "provider_name": "corp",
         "base_url": "https://corp.example/v1",
         "model": "qwen3",
     }
@@ -453,6 +490,115 @@ def test_import_from_opencode_custom_base_url(tmp_path):
 def test_import_from_opencode_no_model(tmp_path):
     _write(tmp_path / ".config" / "opencode" / "opencode.json", {"$schema": "x"})
     assert import_from_opencode(tmp_path) == {}
+
+
+def test_import_from_opencode_mcp_servers(tmp_path):
+    _write(
+        tmp_path / ".config" / "opencode" / "opencode.json",
+        {
+            "model": "openrouter/moonshotai/kimi-k2.6",
+            "mcp": {
+                "filesystem": {
+                    "type": "local",
+                    "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+                    "environment": {"FOO": "bar"},
+                    "timeout": 5000,
+                },
+                "internal": {
+                    "type": "remote",
+                    "url": "https://mcp.internal.example/mcp",
+                    "headers": {"Authorization": "Bearer tok"},
+                },
+                "legacy": {
+                    "type": "remote",
+                    "url": "https://mcp.remote.example/sse",
+                    "enabled": False,
+                },
+                "broken": {"type": "local"},  # no command → skipped
+            },
+        },
+    )
+    answers = import_from_opencode(tmp_path)
+    assert answers["provider"] == "openrouter"
+    assert answers["mcp_servers"] == {
+        "filesystem": {
+            "transport": "stdio",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+            "env": {"FOO": "bar"},
+            "timeout_s": 5.0,
+        },
+        "internal": {
+            "transport": "http",
+            "url": "https://mcp.internal.example/mcp",
+            "headers": {"Authorization": "Bearer tok"},
+        },
+        "legacy": {
+            "transport": "sse",
+            "url": "https://mcp.remote.example/sse",
+            "enabled": False,
+        },
+    }
+
+
+def test_import_from_opencode_mcp_only(tmp_path):
+    """MCP servers import even when the provider/model doesn't map."""
+    _write(
+        tmp_path / ".config" / "opencode" / "opencode.json",
+        {"mcp": {"docs": {"type": "remote", "url": "https://mcp.example.com/mcp"}}},
+    )
+    assert import_from_opencode(tmp_path) == {
+        "mcp_servers": {"docs": {"transport": "http", "url": "https://mcp.example.com/mcp"}}
+    }
+
+
+async def test_wizard_opencode_import_writes_mcp_servers(cfg_dir, tmp_path, capsys):
+    home = tmp_path / "home"
+    _write(
+        home / ".config" / "opencode" / "opencode.json",
+        {
+            "model": "openrouter/moonshotai/kimi-k2.6",
+            "mcp": {
+                "filesystem": {
+                    "type": "local",
+                    "command": ["npx", "-y", "server-filesystem"],
+                }
+            },
+        },
+    )
+    _write(
+        home / ".local" / "share" / "opencode" / "auth.json",
+        {"openrouter": {"key": "sk-or-oc"}},
+    )
+    # import pick, provider (default), key (default), model (default), notif
+    session = FakeSession(["1", "", "", "", ""])
+    path = await run_wizard(session, home=home)
+    out = capsys.readouterr().out
+    assert "imported from opencode" in out
+    assert "1 mcp server" in out
+    raw = tomllib.loads(path.read_text())
+    assert raw["llm"]["provider"] == "openrouter"
+    assert raw["mcp"]["servers"]["filesystem"] == {
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "server-filesystem"],
+    }
+
+
+async def test_wizard_opencode_mcp_only_import_still_asks_provider(cfg_dir, tmp_path, capsys):
+    home = tmp_path / "home"
+    _write(
+        home / ".config" / "opencode" / "opencode.json",
+        {"mcp": {"docs": {"type": "remote", "url": "https://mcp.example.com/mcp"}}},
+    )
+    # import pick, provider, key, model, notif
+    session = FakeSession(["1", "1", "sk-manual", "1", ""])
+    answers = await gather_answers(session, home=home)
+    assert "1 mcp server" in capsys.readouterr().out
+    assert answers["provider"] == "openrouter"
+    assert answers["mcp_servers"] == {
+        "docs": {"transport": "http", "url": "https://mcp.example.com/mcp"}
+    }
 
 
 async def test_wizard_import_step_prefills_answers(cfg_dir, tmp_path, capsys):

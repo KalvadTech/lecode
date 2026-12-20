@@ -26,6 +26,17 @@ async def test_write_overwrites_atomically(tool_ctx, tmp_path):
     assert not list(tmp_path.glob("*.tmp"))  # no tmp litter
 
 
+async def test_write_and_edit_report_a_change_summary(tool_ctx, tmp_path):
+    result = await _write(tool_ctx, "src/f.py", "a\nb\n")
+    assert result.metadata["summary"] == "src/f.py +2 -0"
+    result = await _write(tool_ctx, "src/f.py", "a\nc\nd\n")
+    assert result.metadata["summary"] == "src/f.py +2 -1"
+    result = await edit.make_tool().run(
+        {"path": "src/f.py", "old_string": "c\nd\n", "new_string": ""}, tool_ctx
+    )
+    assert result.metadata["summary"] == "src/f.py +0 -2"
+
+
 # -- edit: guard ----------------------------------------------------------------
 
 

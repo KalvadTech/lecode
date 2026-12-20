@@ -1,9 +1,10 @@
 """lecode command-line interface.
 
-Scope: ``--version``, the startup dependency check (fd / rg / rtk), headless
+Scope: the startup dependency check (fd / rg / rtk), headless
 mode (``-p/--prompt``: auto-approved tools, auto-named session, final
 response on stdout, token/cost summary on stderr, exit codes 0 done /
-1 error / 2 startup / 3 max turns), and the interactive TUI (default when
+1 error / 2 startup / 3 max turns / 4-9 provider failures / 10 context overflow /
+11 cost / 12 timeout), and the interactive TUI (default when
 no ``-p`` is given): session on disk immediately (timestamp-named, AI-titled
 from the first message, or ``--name``), then chat, with ``-r/--resume`` and
 ``-c/--continue`` reopening existing sessions.
@@ -12,21 +13,37 @@ from the first message, or ``--name``), then chat, with ``-r/--resume`` and
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
+import math
+import os
+import re
 import sys
 from collections.abc import Callable, Coroutine
+from contextlib import AsyncExitStack, nullcontext, redirect_stdout
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
 
 import typer
 from typer.core import TyperGroup, TyperOption
 
 from lecode import __version__
-from lecode.agent.builder import build_runtime
+from lecode.agent.builder import build_runtime, refresh_system_prompt
 from lecode.agent.runner import AgentRunner, RunResult
+from lecode.agent.tools.base import ToolContext
 from lecode.auth import AuthError, resolve_api_key
-from lecode.config.loader import config_dir, find_config_file, load_config
-from lecode.config.models import AuthPolicy, Config
+from lecode.config.loader import (
+    NO_PROJECT_CONFIG_ENV_VAR,
+    config_dir,
+    find_config_file,
+    load_config,
+)
+from lecode.config.models import AuthPolicy, Config, ThinkingLevel
+from lecode.context.skills import SkillRegistry, load_skills
 from lecode.deps import find_missing_binaries, format_missing_error
+from lecode.extras import herdr
+from lecode.extras.background import BACKGROUND_EXTRA
 from lecode.extras.chain import ChainResult, run_chain
 from lecode.extras.loop_mode import (
     DEFAULT_MAX_ITERATIONS,
@@ -35,35 +52,78 @@ from lecode.extras.loop_mode import (
     run_plan_loop,
 )
 from lecode.extras.status_signals import START, STOP, StatusEmitter
+from lecode.extras.workers import WORKER_EXTRA
 from lecode.extras.worktree import WorktreeError, WorktreeInfo, WorktreeManager
 from lecode.hooks import (
     EVENTS,
+    INTERRUPT,
+    SESSION_END,
+    SESSION_START,
+    USER_PROMPT_SUBMIT,
     HookDispatcher,
+    MergedVerdict,
     build_envelope,
     dispatch_event,
     dispatcher_from_config,
 )
+from lecode.hooks import STOP as HOOK_STOP
+from lecode.memory.store import resolve_project_root
 from lecode.providers import ProviderError, build_client, resolve_provider
+from lecode.providers.budget import BudgetedProvider
 from lecode.providers.catalog import Catalog
 from lecode.providers.live import LoadedCatalog, load_catalog
 from lecode.providers.openai_compat import ChatClient
 from lecode.providers.types import ChatMessage
 from lecode.session.naming import auto_name, unique_name, validate_name
+from lecode.session.stats import session_stats
 from lecode.session.storage import (
     AmbiguousSessionError,
+    Session,
     SessionInUseError,
     SessionNotFoundError,
     SessionStore,
 )
-from lecode.setup_wizard import offer_first_run_setup, run_wizard
 from lecode.telemetry import init_telemetry, shutdown_telemetry
-from lecode.tui.app import TuiApp
+
+if TYPE_CHECKING:
+    from lecode.tui.app import TuiApp
 
 #: Exit codes (headless mode uses the same taxonomy).
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_STARTUP = 2
 EXIT_MAX_TURNS = 3
+EXIT_AUTHENTICATION = 4
+EXIT_BUDGET = 5
+EXIT_MODEL_NOT_FOUND = 6
+EXIT_RATE_LIMIT = 7
+EXIT_UPSTREAM = 8
+EXIT_STREAM = 9
+EXIT_CONTEXT_OVERFLOW = 10
+EXIT_COST_LIMIT = 11
+EXIT_TIMEOUT = 12
+
+
+def _provider_exit_code(error: ProviderError) -> int:
+    return {
+        "authentication": EXIT_AUTHENTICATION,
+        "budget": EXIT_BUDGET,
+        "model_not_found": EXIT_MODEL_NOT_FOUND,
+        "rate_limit": EXIT_RATE_LIMIT,
+        "upstream": EXIT_UPSTREAM,
+        "stream": EXIT_STREAM,
+    }.get(error.category or "", EXIT_ERROR)
+
+
+class HeadlessTimeoutError(TimeoutError):
+    """The active headless execution deadline expired."""
+
+
+def _positive_limit(value: float | None) -> float | None:
+    if value is not None and (not math.isfinite(value) or value <= 0):
+        raise typer.BadParameter("must be a finite number greater than zero")
+    return value
+
 
 #: Value produced when ``-p/--prompt`` is given without an argument: read stdin.
 _STDIN_MARKER = ""
@@ -71,6 +131,67 @@ _STDIN_MARKER = ""
 #: Value produced when ``-r/--resume`` is given without an argument: pick from
 #: the current folder's sessions.
 _PICK_MARKER = ""
+
+
+@dataclass
+class _RunOutput:
+    """Collect the noninteractive outcome; emit only the public JSON fields."""
+
+    model: str | None = None
+    final_text: str = ""
+    stop_reason: str = "startup_error"
+    turns: int | None = None
+    usage_incomplete: bool = False
+    invalid_cost: bool = False
+    store: SessionStore | None = None
+    session: Session | None = None
+    catalog: Catalog | None = None
+    ctx: ToolContext | None = None
+
+    def record(self, result: RunResult) -> None:
+        self.final_text = result.final_text
+        self.turns = (self.turns or 0) + result.turns
+        self.usage_incomplete |= result.usage_totals.usage_incomplete
+        self.invalid_cost |= not math.isfinite(result.usage_totals.cost_usd)
+
+    def emit(self) -> None:
+        payload = {
+            "final_text": self.final_text,
+            "stop_reason": self.stop_reason,
+            "turns": self.turns,
+            "input_tokens": None,
+            "output_tokens": None,
+            "cost_usd": None,
+            "model": self.model,
+            "usage_incomplete": True,
+        }
+        if self.store is not None and self.session is not None:
+            try:
+                stats = session_stats(self.store, self.session, self.catalog)
+            except OSError:
+                typer.echo("error: cannot read recorded run usage", err=True)
+            else:
+                failed = self.stop_reason in {"error", "interrupted", "startup_error", "timeout"}
+                payload["turns"] = max(self.turns or 0, stats.completed_turns)
+                no_calls = not failed and not payload["turns"] and not stats.usage_incomplete
+                for key in ("input_tokens", "output_tokens", "cost_usd"):
+                    if no_calls or getattr(stats, f"{key}_known"):
+                        payload[key] = getattr(stats, key)
+                if self.invalid_cost or not math.isfinite(stats.cost_usd):
+                    payload["cost_usd"] = None
+                payload["usage_incomplete"] = (
+                    failed
+                    or bool(self.ctx and self.ctx.extras.get("usage_incomplete"))
+                    or self.usage_incomplete
+                    or self.invalid_cost
+                    or stats.usage_incomplete
+                    or not math.isfinite(stats.cost_usd)
+                    or any(
+                        payload[key] is None
+                        for key in ("input_tokens", "output_tokens", "cost_usd")
+                    )
+                )
+        typer.echo(json.dumps(payload, ensure_ascii=False, allow_nan=False))
 
 
 class _OptionalValueOption(TyperOption):
@@ -128,12 +249,6 @@ app = typer.Typer(
 )
 
 
-def _version_callback(value: bool) -> None:
-    if value:
-        typer.echo(f"lecode {__version__}")
-        raise typer.Exit(EXIT_OK)
-
-
 def check_dependencies() -> None:
     """Abort startup (exit code 2) if fd/rg/rtk are missing from PATH."""
     missing = find_missing_binaries()
@@ -169,32 +284,46 @@ def fetch_catalog(config: Config, api_key: str | None = None) -> LoadedCatalog:
 
     try:
         return asyncio.run(_fetch())
-    except (AuthError, ValueError):  # same build errors the caller already handles
+    except AuthError, ValueError:  # same build errors the caller already handles
         return LoadedCatalog(Catalog.default(), "empty")
 
 
-async def _run_headless(
-    provider: Any, runner: AgentRunner, messages: list[ChatMessage]
-) -> RunResult:
-    try:
-        return await runner.run(messages)
-    finally:
-        aclose = getattr(provider, "aclose", None)
-        if aclose is not None:
-            await aclose()
-
-
 async def _run_with_mcp(
-    runtime: Any, provider: Any, runner: AgentRunner, messages: list[ChatMessage]
+    runtime: Any,
+    provider: Any,
+    runner: AgentRunner,
+    messages: list[ChatMessage],
+    *,
+    timeout: float | None = None,
 ) -> RunResult:
     """Headless run with MCP servers attached (tools registered, shut down after)."""
-    from lecode.extras.mcp_client import attach_mcp
+    from lecode.extras.mcp_client import MCP_EXTRA, attach_mcp
 
-    manager = await attach_mcp(runtime.registry, runtime.ctx)
-    try:
-        return await _run_headless(provider, runner, messages)
-    finally:
-        await manager.shutdown()
+    async def _notify(text: str) -> None:
+        print(text, file=sys.stderr)
+
+    async def shutdown_extra(key: str) -> None:
+        manager = runtime.ctx.extras.get(key)
+        if manager is not None:
+            await manager.shutdown()
+
+    # Teardown remains outside the deadline, even if MCP attachment is cancelled.
+    async with AsyncExitStack() as cleanup:
+        cleanup.callback(runtime.close)
+        for key in (MCP_EXTRA, BACKGROUND_EXTRA):
+            cleanup.push_async_callback(shutdown_extra, key)
+        cleanup.push_async_callback(_aclose, provider)
+        cleanup.push_async_callback(shutdown_extra, WORKER_EXTRA)
+        try:
+            async with asyncio.timeout(timeout) as deadline:
+                if isinstance(provider, BudgetedProvider):
+                    provider.check(runner.model)
+                await attach_mcp(runtime.registry, runtime.ctx, notify=_notify)
+                return await runner.run(messages)
+        except TimeoutError as exc:
+            if deadline.expired():
+                raise HeadlessTimeoutError("execution timeout reached") from exc
+            raise
 
 
 async def _aclose(provider: Any) -> None:
@@ -203,10 +332,26 @@ async def _aclose(provider: Any) -> None:
         await aclose()
 
 
+def _fire_cli_hook(
+    dispatcher: HookDispatcher | None, event: str, **payload: Any
+) -> MergedVerdict | None:
+    """Fire a lifecycle hook from sync CLI code; ``None`` when nothing ran.
+
+    Needs its own event loop (the CLI entry points are sync between
+    ``asyncio.run`` calls). Only ``UserPromptSubmit``'s verdict is enforced;
+    everything else is observational.
+    """
+    if dispatcher is None or not dispatcher.handlers.get(event):
+        return None
+    return asyncio.run(dispatcher.fire(event, **payload))
+
+
 def _apply_cli_overrides(
     config: Config,
     *,
     model: str | None,
+    thinking: ThinkingLevel | None,
+    headers: dict[str, str] | None,
     provider: str | None,
     base_url: str | None,
     auth_policy: AuthPolicy | None,
@@ -216,6 +361,10 @@ def _apply_cli_overrides(
     """CLI flag overrides apply on top of the merged config."""
     if model:
         config.llm.model = model
+    if thinking is not None:
+        config.llm.thinking = thinking
+    if headers:
+        config.llm._cli_headers = dict(headers)
     if provider:
         config.llm.provider = provider
     if base_url:
@@ -228,10 +377,39 @@ def _apply_cli_overrides(
         config.agent.max_turns = max_turns
 
 
+def _parse_headers(values: list[str] | None) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for header in values or []:
+        name, separator, value = header.partition(":")
+        name = name.strip(" \t")
+        if (
+            not separator
+            or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)
+            or not re.fullmatch(r"[\t\x20-\x7e]*", value)
+        ):
+            raise typer.BadParameter(
+                "Expected 'Name: value' with a valid HTTP name and ASCII value without controls.",
+                param_hint="--header",
+            )
+        headers[name.lower()] = value.strip(" \t")
+    return headers
+
+
 def _tool_filter(allowed_tools: str | None) -> list[str] | None:
     if not allowed_tools:
         return None
     return [name.strip() for name in allowed_tools.split(",") if name.strip()]
+
+
+def _prompt_with_skills(prompt: str, names: list[str], registry: SkillRegistry) -> str:
+    bodies = []
+    for name in dict.fromkeys(names):
+        skill = registry.get(name)
+        if skill is None:
+            available = ", ".join(item.name for item in registry.list()) or "none"
+            raise ValueError(f"unknown skill '{name}' (available: {available})")
+        bodies.append(skill.body)
+    return "\n\n".join([*bodies, prompt])
 
 
 def _init_telemetry(config: Config) -> None:
@@ -253,10 +431,71 @@ def _worktree_exit_note(info: WorktreeInfo) -> str:
     )
 
 
+def _session_runner(
+    client: Any, runtime: Any, session: Session, store: SessionStore, catalog: Catalog
+) -> AgentRunner:
+    """A runner bound to ``session`` that refreshes the system prompt per request."""
+    return AgentRunner(
+        client,
+        runtime.registry,
+        runtime.ctx,
+        session=session,
+        store=store,
+        catalog=catalog,
+        refresh_prompt=lambda: refresh_system_prompt(runtime),
+    )
+
+
+async def _shutdown_runtime(runtime: Any, client: Any) -> None:
+    """Stop background tasks and workers, close the provider, then the runtime."""
+    background = runtime.ctx.extras.get(BACKGROUND_EXTRA)
+    if background is not None:
+        await background.shutdown()
+    workers = runtime.ctx.extras.get(WORKER_EXTRA)
+    if workers is not None:
+        await workers.shutdown()
+    await _aclose(client)
+
+    runtime.close()
+
+
+def _signal_start(signals: StatusEmitter, session: Session) -> None:
+    herdr.report("idle", session_id=session.id)
+    signals.emit(START)
+    herdr.report("working", session_id=session.id)
+
+
+def _signal_end(runtime: Any, signals: StatusEmitter) -> None:
+    """Fire SessionEnd, signal stop, release herdr, and flush telemetry."""
+    _fire_cli_hook(runtime.hooks, SESSION_END)
+    signals.emit(STOP)
+    herdr.report("idle")
+    herdr.release()
+    shutdown_telemetry()
+
+
+def _interrupted(runtime: Any, output: _RunOutput | None) -> int:
+    if output is not None:
+        output.stop_reason = "interrupted"
+    _fire_cli_hook(runtime.hooks, INTERRUPT)
+    typer.echo("error: interrupted", err=True)
+    return EXIT_ERROR
+
+
+def _echo_usage(input_tokens: int, output_tokens: int, cost_usd: float, incomplete: bool) -> None:
+    qualifier = "known " if incomplete else ""
+    typer.echo(
+        f"tokens: {input_tokens} in / {output_tokens} out · cost: {qualifier}${cost_usd:.4f}",
+        err=True,
+    )
+
+
 def run_headless(
     prompt: str,
     *,
     model: str | None = None,
+    thinking: ThinkingLevel | None = None,
+    headers: dict[str, str] | None = None,
     provider: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
@@ -264,21 +503,44 @@ def run_headless(
     tls_verify: bool = True,
     read_only: bool = False,
     allowed_tools: str | None = None,
+    skills: list[str] | None = None,
     max_turns: int | None = None,
     worktree: str | None = None,
+    max_cost: float | None = None,
+    timeout: float | None = None,
+    _output: _RunOutput | None = None,
 ) -> int:
     """Run one prompt headlessly; returns the process exit code."""
+    try:
+        _positive_limit(max_cost)
+        _positive_limit(timeout)
+    except typer.BadParameter as exc:
+        typer.echo(f"error: {exc}", err=True)
+        return EXIT_STARTUP
     config = load_config().config
     _apply_cli_overrides(
         config,
         model=model,
+        thinking=thinking,
+        headers=headers,
         provider=provider,
         base_url=base_url,
         auth_policy=auth_policy,
         tls_verify=tls_verify,
         max_turns=max_turns,
     )
+    cwd = Path.cwd()
+    skill_registry = load_skills(cwd) if skills else None
+    if skill_registry is not None:
+        try:
+            prompt = _prompt_with_skills(prompt, skills or [], skill_registry)
+        except ValueError as e:
+            typer.echo(f"error: {e}", err=True)
+            return EXIT_STARTUP
     _init_telemetry(config)
+
+    if _output is not None:
+        _output.model = config.llm.model
 
     try:
         client = build_provider(config, api_key=api_key)
@@ -286,8 +548,8 @@ def run_headless(
         typer.echo(f"error: {e}", err=True)
         return EXIT_STARTUP
 
-    cwd = Path.cwd()
     wt_info: WorktreeInfo | None = None
+    project_root = resolve_project_root(cwd)
     if worktree is not None:
         try:
             _, wt_info = asyncio.run(_create_worktree(cwd, worktree))
@@ -297,26 +559,44 @@ def run_headless(
         cwd = wt_info.path
     store = SessionStore()
     session = store.create(auto_name(store), cwd, model=config.llm.model)
+    if _output is not None:
+        _output.store, _output.session = store, session
     models = fetch_catalog(config, api_key)
+    budget = BudgetedProvider(client, models.catalog, max_cost) if max_cost is not None else None
+    if budget is not None:
+        client = budget
+    if _output is not None:
+        _output.catalog = models.catalog
     runtime = build_runtime(
         config,
         cwd,
         session=session,
         store=store,
         auto_approve=True,
-        mode="readonly" if read_only else None,
+        read_only=read_only,
         allowed_tools=_tool_filter(allowed_tools),
+        skill_registry=skill_registry,
         catalog=models.catalog,
+        project_root=project_root,
+        scope=wt_info.branch if wt_info is not None else None,
     )
-    runner = AgentRunner(
-        client,
-        runtime.registry,
-        runtime.ctx,
-        session=session,
-        store=store,
-        catalog=models.catalog,
-    )
+    if _output is not None:
+        _output.ctx = runtime.ctx
+    runner = _session_runner(client, runtime, session, store, models.catalog)
     signals = StatusEmitter(config.signals, session=session.name)
+
+    _fire_cli_hook(runtime.hooks, SESSION_START)
+    prompt_verdict = _fire_cli_hook(runtime.hooks, USER_PROMPT_SUBMIT, prompt=prompt)
+    if prompt_verdict is not None and prompt_verdict.verdict == "deny":
+        if _output is not None:
+            _output.stop_reason = "blocked"
+        typer.echo(
+            f"error: prompt blocked by hook: {prompt_verdict.reason or 'UserPromptSubmit hook'}",
+            err=True,
+        )
+        _fire_cli_hook(runtime.hooks, SESSION_END)
+        herdr.release()
+        return EXIT_ERROR
 
     user_message: ChatMessage = {"role": "user", "content": prompt}
     store.append_message(session, user_message)
@@ -324,33 +604,108 @@ def run_headless(
         {"role": "system", "content": runtime.system_prompt},
         user_message,
     ]
-    signals.emit(START)
+    _signal_start(signals, session)
+    limit_reason = None
+    result = None
+    if _output is not None:
+        _output.stop_reason = "error"
     try:
-        result = asyncio.run(_run_with_mcp(runtime, client, runner, messages))
-    except ProviderError as e:
+        result = asyncio.run(_run_with_mcp(runtime, client, runner, messages, timeout=timeout))
+        if _output is not None:
+            _output.record(result)
+        if budget is not None and budget.error is not None:
+            raise budget.error
+    except HeadlessTimeoutError as e:
+        limit_reason = "timeout"
         typer.echo(f"error: {e}", err=True)
-        return EXIT_ERROR
+        return EXIT_TIMEOUT
+    except ProviderError as e:
+        if budget is not None and budget.error is not None:
+            limit_reason = "cost_limit"
+        error = budget.error if budget is not None and limit_reason else e
+        typer.echo(f"error: {error}", err=True)
+        return EXIT_COST_LIMIT if limit_reason else _provider_exit_code(e)
     except KeyboardInterrupt:
-        typer.echo("error: interrupted", err=True)
-        return EXIT_ERROR
+        return _interrupted(runtime, _output)
     finally:
-        signals.emit(STOP)
-        shutdown_telemetry()
+        if _output is not None:
+            if limit_reason is not None:
+                _output.stop_reason = limit_reason
+            if budget is not None:
+                _output.usage_incomplete |= budget.usage_incomplete
+        if limit_reason is not None and (result is None or result.stop_reason != limit_reason):
+            store.append_event(session, "run_stopped", {"reason": limit_reason})
+            _fire_cli_hook(runtime.hooks, HOOK_STOP, reason=limit_reason)
+        if budget is not None:
+            _echo_usage(
+                budget.input_tokens, budget.output_tokens, budget.cost_usd, budget.usage_incomplete
+            )
+        _signal_end(runtime, signals)
+    return _headless_exit(result, budget, wt_info, _output)
 
-    typer.echo(result.final_text)
+
+def _headless_exit(
+    result: RunResult,
+    budget: BudgetedProvider | None,
+    wt_info: WorktreeInfo | None,
+    _output: _RunOutput | None,
+) -> int:
+    """Print the headless result and usage; map the stop reason to an exit code."""
+    if _output is not None:
+        _output.stop_reason = result.stop_reason
+    else:
+        typer.echo(result.final_text)
     if result.review:
         typer.echo(f"\npierre: {result.review}", err=True)
     totals = result.usage_totals
-    typer.echo(
-        f"tokens: {totals.input_tokens} in / {totals.output_tokens} out "
-        f"· cost: ${totals.cost_usd:.4f}",
-        err=True,
-    )
+    if budget is None:
+        _echo_usage(
+            totals.input_tokens, totals.output_tokens, totals.cost_usd, totals.usage_incomplete
+        )
     if wt_info is not None:
         typer.echo(_worktree_exit_note(wt_info), err=True)
+    if result.stop_reason == "context_overflow":
+        typer.echo("error: context full even after compaction — start a new session", err=True)
+        return EXIT_CONTEXT_OVERFLOW
     if result.stop_reason == "max_turns":
         return EXIT_MAX_TURNS
     return EXIT_OK
+
+
+def _batch_setup(
+    *,
+    model: str | None,
+    thinking: ThinkingLevel | None,
+    headers: dict[str, str] | None,
+    provider: str | None,
+    base_url: str | None,
+    api_key: str | None,
+    auth_policy: AuthPolicy | None,
+    tls_verify: bool,
+    max_turns: int | None,
+    output: _RunOutput | None,
+) -> tuple[Config, ChatClient] | int:
+    """Config with CLI overrides, telemetry, and the provider for loop/chain runs."""
+    config = load_config().config
+    _apply_cli_overrides(
+        config,
+        model=model,
+        thinking=thinking,
+        headers=headers,
+        provider=provider,
+        base_url=base_url,
+        auth_policy=auth_policy,
+        tls_verify=tls_verify,
+        max_turns=max_turns,
+    )
+    _init_telemetry(config)
+    if output is not None:
+        output.model = config.llm.model
+    try:
+        return config, build_provider(config, api_key=api_key)
+    except (AuthError, ValueError) as e:
+        typer.echo(f"error: {e}", err=True)
+        return EXIT_STARTUP
 
 
 def run_loop_mode(
@@ -359,6 +714,8 @@ def run_loop_mode(
     loop_cmd: str | None = None,
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     model: str | None = None,
+    thinking: ThinkingLevel | None = None,
+    headers: dict[str, str] | None = None,
     provider: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
@@ -366,6 +723,7 @@ def run_loop_mode(
     tls_verify: bool = True,
     read_only: bool = False,
     allowed_tools: str | None = None,
+    _output: _RunOutput | None = None,
 ) -> int:
     """``--loop``: iterate the agent over a plan file until it is done.
 
@@ -373,22 +731,21 @@ def run_loop_mode(
     that session. Progress lines go to stderr, each iteration's final text to
     stdout. Exit codes: 0 done / 1 error / 3 max iterations.
     """
-    config = load_config().config
-    _apply_cli_overrides(
-        config,
+    setup = _batch_setup(
         model=model,
+        thinking=thinking,
+        headers=headers,
         provider=provider,
         base_url=base_url,
+        api_key=api_key,
         auth_policy=auth_policy,
         tls_verify=tls_verify,
         max_turns=None,
+        output=_output,
     )
-    _init_telemetry(config)
-    try:
-        client = build_provider(config, api_key=api_key)
-    except (AuthError, ValueError) as e:
-        typer.echo(f"error: {e}", err=True)
-        return EXIT_STARTUP
+    if isinstance(setup, int):
+        return setup
+    config, client = setup
 
     cwd = Path.cwd()
     plan_path = Path(plan_file)
@@ -396,25 +753,24 @@ def run_loop_mode(
         plan_path = cwd / plan_path
     store = SessionStore()
     session = store.create(loop_session_name(), cwd, model=config.llm.model)
+    if _output is not None:
+        _output.store, _output.session = store, session
     models = fetch_catalog(config, api_key)
+    if _output is not None:
+        _output.catalog = models.catalog
     runtime = build_runtime(
         config,
         cwd,
         session=session,
         store=store,
         auto_approve=True,
-        mode="readonly" if read_only else None,
+        read_only=read_only,
         allowed_tools=_tool_filter(allowed_tools),
         catalog=models.catalog,
     )
-    runner = AgentRunner(
-        client,
-        runtime.registry,
-        runtime.ctx,
-        session=session,
-        store=store,
-        catalog=models.catalog,
-    )
+    if _output is not None:
+        _output.ctx = runtime.ctx
+    runner = _session_runner(client, runtime, session, store, models.catalog)
     signals = StatusEmitter(config.signals, session=session.name)
 
     async def run_iteration(prompt: str) -> str:
@@ -424,6 +780,8 @@ def run_loop_mode(
             *store.load_for_model(session),
         ]
         result = await runner.run(messages)
+        if _output is not None:
+            _output.record(result)
         return result.final_text
 
     async def _loop() -> LoopResult:
@@ -438,20 +796,23 @@ def run_loop_mode(
                 on_text=typer.echo,
             )
         finally:
-            await _aclose(client)
+            await _shutdown_runtime(runtime, client)
 
-    signals.emit(START)
+    _signal_start(signals, session)
+    _fire_cli_hook(runtime.hooks, SESSION_START)
+    if _output is not None:
+        _output.stop_reason = "error"
     try:
         result = asyncio.run(_loop())
     except ProviderError as e:
         typer.echo(f"error: {e}", err=True)
-        return EXIT_ERROR
+        return _provider_exit_code(e)
     except KeyboardInterrupt:
-        typer.echo("error: interrupted", err=True)
-        return EXIT_ERROR
+        return _interrupted(runtime, _output)
     finally:
-        signals.emit(STOP)
-        shutdown_telemetry()
+        _signal_end(runtime, signals)
+    if _output is not None:
+        _output.stop_reason = result.stop_reason
     if result.stop_reason == "error":
         typer.echo(f"error: {result.error}", err=True)
         return EXIT_ERROR
@@ -468,6 +829,8 @@ def run_chain_mode(
     topic: str,
     *,
     model: str | None = None,
+    thinking: ThinkingLevel | None = None,
+    headers: dict[str, str] | None = None,
     provider: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
@@ -475,53 +838,52 @@ def run_chain_mode(
     tls_verify: bool = True,
     read_only: bool = False,
     allowed_tools: str | None = None,
+    _output: _RunOutput | None = None,
 ) -> int:
     """``--chain``: brainstorm → plan → code → review over one topic.
 
     Each phase's output prints to stdout with a header as it completes.
     """
-    config = load_config().config
-    _apply_cli_overrides(
-        config,
+    setup = _batch_setup(
         model=model,
+        thinking=thinking,
+        headers=headers,
         provider=provider,
         base_url=base_url,
+        api_key=api_key,
         auth_policy=auth_policy,
         tls_verify=tls_verify,
         max_turns=None,
+        output=_output,
     )
-    _init_telemetry(config)
-    try:
-        client = build_provider(config, api_key=api_key)
-    except (AuthError, ValueError) as e:
-        typer.echo(f"error: {e}", err=True)
-        return EXIT_STARTUP
+    if isinstance(setup, int):
+        return setup
+    config, client = setup
 
     cwd = Path.cwd()
     store = SessionStore()
     session = store.create(auto_name(store), cwd, model=config.llm.model)
+    if _output is not None:
+        _output.store, _output.session = store, session
     chain_catalog = fetch_catalog(config, api_key).catalog
+    if _output is not None:
+        _output.catalog = chain_catalog
     runtime = build_runtime(
         config,
         cwd,
         session=session,
         store=store,
         auto_approve=True,
-        mode="readonly" if read_only else None,
+        read_only=read_only,
         allowed_tools=_tool_filter(allowed_tools),
         catalog=chain_catalog,
     )
+    if _output is not None:
+        _output.ctx = runtime.ctx
     signals = StatusEmitter(config.signals, session=session.name)
 
     def factory() -> AgentRunner:
-        return AgentRunner(
-            client,
-            runtime.registry,
-            runtime.ctx,
-            session=session,
-            store=store,
-            catalog=chain_catalog,
-        )
+        return _session_runner(client, runtime, session, store, chain_catalog)
 
     def on_phase(phase: str, output: str) -> None:
         typer.echo(f"## {phase}\n\n{output}\n")
@@ -533,22 +895,26 @@ def run_chain_mode(
                 topic,
                 system_prompt=runtime.system_prompt,
                 on_phase=on_phase,
+                on_result=_output.record if _output is not None else None,
             )
         finally:
-            await _aclose(client)
+            await _shutdown_runtime(runtime, client)
 
-    signals.emit(START)
+    _signal_start(signals, session)
+    _fire_cli_hook(runtime.hooks, SESSION_START)
+    if _output is not None:
+        _output.stop_reason = "error"
     try:
         asyncio.run(_chain())
     except ProviderError as e:
         typer.echo(f"error: {e}", err=True)
-        return EXIT_ERROR
+        return _provider_exit_code(e)
     except KeyboardInterrupt:
-        typer.echo("error: interrupted", err=True)
-        return EXIT_ERROR
+        return _interrupted(runtime, _output)
     finally:
-        signals.emit(STOP)
-        shutdown_telemetry()
+        _signal_end(runtime, signals)
+    if _output is not None:
+        _output.stop_reason = "done"
     return EXIT_OK
 
 
@@ -572,9 +938,112 @@ async def _run_tui(
             await aclose()
 
 
+def _open_interactive_session(
+    store: SessionStore,
+    cwd: Path,
+    config: Config,
+    resume: str | None,
+    continue_last: bool,
+    name: str | None,
+) -> Session | int:
+    """Pick, resume, or create the session; an exit code to stop early."""
+    if resume == _PICK_MARKER:
+        # Bare -r: list this folder's sessions and let the user pick one.
+        from lecode.tui.name_prompt import pick_session
+
+        meta = asyncio.run(pick_session(store, cwd))
+        if meta is None:
+            return EXIT_OK
+        return store.open(meta.id)
+    if resume is not None or continue_last:
+        try:
+            meta = store.resolve(resume, cwd=cwd)
+        except (SessionNotFoundError, AmbiguousSessionError) as e:
+            typer.echo(f"error: {e}", err=True)
+            return EXIT_STARTUP
+        return store.open(meta.id)
+    if name is not None:
+        return store.create(unique_name(name, store), cwd, model=config.llm.model)
+    return store.create(auto_name(store), cwd, model=config.llm.model, auto_title=True)
+
+
+def _report_remaining_steps(progress: Any, **report: Any) -> None:
+    """Print load-report lines not already shown during startup."""
+    from lecode.tui.loading import build_load_report
+
+    try:
+        already_shown = {"session", "config", "provider", "models", "mcp"}
+        for step in build_load_report(**report):
+            if step.label not in already_shown:
+                progress.step(step)
+    except Exception:
+        # The loading screen is informational; it must never break startup.
+        logging.getLogger(__name__).debug("loading steps failed", exc_info=True)
+
+
+def run_acp(
+    *,
+    model: str | None = None,
+    thinking: ThinkingLevel | None = None,
+    headers: dict[str, str] | None = None,
+    provider: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    auth_policy: AuthPolicy | None = None,
+    tls_verify: bool = True,
+    read_only: bool = False,
+    allowed_tools: str | None = None,
+    max_turns: int | None = None,
+) -> int:
+    """Serve the Agent Client Protocol on stdio until the client disconnects."""
+    from lecode.acp.agent import LecodeAcpAgent, serve
+
+    with redirect_stdout(sys.stderr):
+        config = load_config().config
+        _apply_cli_overrides(
+            config,
+            model=model,
+            thinking=thinking,
+            headers=headers,
+            provider=provider,
+            base_url=base_url,
+            auth_policy=auth_policy,
+            tls_verify=tls_verify,
+            max_turns=max_turns,
+        )
+        try:
+            resolve_api_key(resolve_provider(config).name, config, cli_key=api_key)
+        except (AuthError, ValueError) as e:
+            typer.echo(f"error: {e}", err=True)
+            return EXIT_STARTUP
+        _init_telemetry(config)
+
+    async def catalog(cfg: Config) -> Catalog:
+        client = build_provider(cfg, api_key=api_key)
+        try:
+            return (await load_catalog(client)).catalog
+        finally:
+            await _aclose(client)
+
+    agent = LecodeAcpAgent(
+        config,
+        provider_factory=lambda cfg: build_provider(cfg, api_key=api_key),
+        catalog_loader=catalog,
+        mode="readonly" if read_only else None,
+        allowed_tools=_tool_filter(allowed_tools),
+    )
+    try:
+        asyncio.run(serve(agent))
+    finally:
+        shutdown_telemetry()
+    return EXIT_OK
+
+
 def run_interactive(
     *,
     model: str | None = None,
+    thinking: ThinkingLevel | None = None,
+    headers: dict[str, str] | None = None,
     provider: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
@@ -600,16 +1069,18 @@ def run_interactive(
     """
     from rich.console import Console
 
+    from lecode.setup_wizard import offer_first_run_setup
+    from lecode.tui.app import TuiApp
     from lecode.tui.loading import (
         LoadingProgress,
-        build_load_report,
         config_step,
         provider_step,
         session_step,
     )
+    from lecode.tui.themes import RICH_THEME
 
     # Banner first — before any slow work (setup wizard, network fetches).
-    console = Console(no_color=no_color)
+    console = Console(no_color=no_color, theme=RICH_THEME)
     progress = LoadingProgress(console)
     progress.banner()
 
@@ -625,6 +1096,8 @@ def run_interactive(
     _apply_cli_overrides(
         config,
         model=model,
+        thinking=thinking,
+        headers=headers,
         provider=provider,
         base_url=base_url,
         auth_policy=auth_policy,
@@ -642,6 +1115,7 @@ def run_interactive(
     wt_manager: WorktreeManager | None = None
     wt_info: WorktreeInfo | None = None
     original_cwd = cwd
+    project_root = resolve_project_root(cwd)
     if worktree is not None:
         try:
             wt_manager, wt_info = asyncio.run(_create_worktree(cwd, worktree))
@@ -653,26 +1127,9 @@ def run_interactive(
         cwd = wt_info.path
         typer.echo(f"worktree: {wt_info.path} (branch {wt_info.branch})")
     store = SessionStore()
-    if resume == _PICK_MARKER:
-        # Bare -r: list this folder's sessions and let the user pick one.
-        from lecode.tui.name_prompt import pick_session
-
-        meta = asyncio.run(pick_session(store, cwd))
-        if meta is None:
-            return EXIT_OK
-        session = store.open(meta.id)
-    elif resume is not None or continue_last:
-        try:
-            meta = store.resolve(resume, cwd=cwd)
-        except (SessionNotFoundError, AmbiguousSessionError) as e:
-            typer.echo(f"error: {e}", err=True)
-            return EXIT_STARTUP
-        session = store.open(meta.id)
-    else:
-        if name is not None:
-            session = store.create(unique_name(name, store), cwd, model=config.llm.model)
-        else:
-            session = store.create(auto_name(store), cwd, model=config.llm.model, auto_title=True)
+    session = _open_interactive_session(store, cwd, config, resume, continue_last, name)
+    if isinstance(session, int):
+        return session
 
     # One live lecode per session: refuse to attach when another process
     # holds the session lock (fail fast, before any network startup work).
@@ -703,46 +1160,36 @@ def run_interactive(
         cwd,
         session=session,
         store=store,
-        mode="readonly" if read_only else None,
+        read_only=read_only,
         allowed_tools=_tool_filter(allowed_tools),
         agent_name=session.meta.agent,
+        project_root=project_root,
+        scope=wt_info.branch if wt_info is not None else None,
     )
     for warning in runtime.warnings:
         typer.echo(f"warning: {warning}", err=True)
 
     # The remaining local subsystems load with the runtime; print them now.
-    try:
-        already_shown = {"session", "config", "provider", "models", "mcp"}
-        for step in build_load_report(
-            config=config,
-            loaded=loaded,
-            runtime=runtime,
-            session=session,
-            store=store,
-            cwd=cwd,
-            resumed=resumed,
-            provider_spec=spec,
-            key_source=key_source,
-            read_only=read_only,
-        ):
-            if step.label not in already_shown:
-                progress.step(step)
-    except Exception:
-        # The loading screen is informational; it must never break startup.
-        pass
+    _report_remaining_steps(
+        progress,
+        config=config,
+        loaded=loaded,
+        runtime=runtime,
+        session=session,
+        store=store,
+        cwd=cwd,
+        resumed=resumed,
+        provider_spec=spec,
+        key_source=key_source,
+        read_only=read_only,
+    )
 
     # The chat opens immediately: the model-catalog fetch runs as a
     # background task alongside the TUI (bound late via set_catalog), and
     # MCP servers attach in the background inside TuiApp.run — both report
     # into the feed when they land. Headless/loop paths still block on the
     # fetch, as they print no feed.
-    progress.pending("models", f"fetching live from {spec.name} in the background…")
-    if (
-        config.mcp.enable_exa
-        or config.mcp.enable_context7
-        or any(s.enabled for s in config.mcp.servers.values())
-    ):
-        progress.pending("mcp", "connecting in the background…")
+    progress.finish()
     console.print()
 
     tui = TuiApp(
@@ -821,21 +1268,35 @@ def run_setup() -> int:
     if not sys.stdin.isatty():
         typer.echo("error: --setup requires an interactive terminal", err=True)
         return EXIT_STARTUP
+    from lecode.setup_wizard import run_wizard
+
     try:
         path = asyncio.run(run_wizard())
-    except (KeyboardInterrupt, EOFError):
+    except KeyboardInterrupt, EOFError:
         typer.echo("error: setup cancelled", err=True)
         return EXIT_ERROR
     typer.echo(f"setup complete — edit {path} for anything else")
     return EXIT_OK
 
 
+def _startup_error(message: str) -> NoReturn:
+    typer.echo(f"error: {message}", err=True)
+    raise typer.Exit(EXIT_STARTUP)
+
+
+def _read_stdin_prompt() -> str:
+    """The ``-p`` prompt piped on stdin; exits when stdin is a tty or empty."""
+    if sys.stdin.isatty():
+        _startup_error("-p without a value requires a piped prompt on stdin")
+    prompt = sys.stdin.read().strip()
+    if not prompt:
+        typer.echo("error: empty prompt on stdin", err=True)
+        raise typer.Exit(EXIT_ERROR)
+    return prompt
+
+
 @app.callback(cls=_LeCodeGroup, invoke_without_command=True)
 def callback(
-    version: Annotated[
-        bool,
-        typer.Option("--version", "-V", callback=_version_callback, is_eager=True),
-    ] = False,
     prompt: Annotated[
         str | None,
         typer.Option(
@@ -845,7 +1306,18 @@ def callback(
             "Given without a value, the prompt is read from stdin.",
         ),
     ] = None,
+    output_format: Annotated[
+        Literal["text", "json"],
+        typer.Option("--output-format", help="Output format for prompt, loop, and chain runs."),
+    ] = "text",
     model: Annotated[str | None, typer.Option("--model", help="Model id.")] = None,
+    thinking: Annotated[
+        ThinkingLevel | None,
+        typer.Option("--thinking", help="Reasoning effort: none | low | medium | high."),
+    ] = None,
+    header: Annotated[
+        list[str] | None, typer.Option("--header", help="HTTP header 'Name: value' (repeatable).")
+    ] = None,
     provider: Annotated[str | None, typer.Option("--provider", help="Provider name.")] = None,
     base_url: Annotated[
         str | None, typer.Option("--base-url", help="OpenAI-compatible endpoint URL.")
@@ -868,8 +1340,32 @@ def callback(
     allowed_tools: Annotated[
         str | None, typer.Option("--allowed-tools", help="Comma-separated tool allowlist.")
     ] = None,
+    no_project_config: Annotated[
+        bool,
+        typer.Option(
+            "--no-project-config",
+            help="Ignore everything the repository supplies: .lecode/config.toml, "
+            "project agents, skills and prompts (also LECODE_NO_PROJECT_CONFIG=1).",
+        ),
+    ] = False,
+    skill: Annotated[
+        list[str] | None,
+        typer.Option("--skill", help="Load a skill into the headless prompt (repeatable)."),
+    ] = None,
     max_turns: Annotated[
         int | None, typer.Option("--max-turns", help="Maximum agent turns.")
+    ] = None,
+    max_cost: Annotated[
+        float | None,
+        typer.Option(
+            "--max-cost", callback=_positive_limit, help="Headless cost threshold in USD."
+        ),
+    ] = None,
+    timeout: Annotated[
+        float | None,
+        typer.Option(
+            "--timeout", callback=_positive_limit, help="Headless execution timeout in seconds."
+        ),
     ] = None,
     hooks_test: Annotated[
         bool,
@@ -913,6 +1409,10 @@ def callback(
         str | None,
         typer.Option("--chain", help="Run a brainstorm→plan→code→review chain on TOPIC."),
     ] = None,
+    acp: Annotated[
+        bool,
+        typer.Option("--acp", help="Serve the Agent Client Protocol (ACP) on stdio."),
+    ] = False,
     name: Annotated[
         str | None,
         typer.Option(
@@ -923,103 +1423,116 @@ def callback(
     ] = None,
 ) -> None:
     """lecode — minimalist terminal AI coding agent."""
-    if setup:
-        raise typer.Exit(run_setup())
-    if hooks_test:
-        raise typer.Exit(run_hooks_test())
-    check_dependencies()
-    if sum(x is not None for x in (prompt, loop, chain)) > 1:
-        typer.echo("error: --prompt, --loop and --chain are mutually exclusive", err=True)
-        raise typer.Exit(EXIT_STARTUP)
-    if name is not None:
-        if (error := validate_name(name)) is not None:
-            typer.echo(f"error: invalid session name: {error}", err=True)
-            raise typer.Exit(EXIT_STARTUP)
-        if (
-            prompt is not None
-            or loop is not None
-            or chain is not None
-            or resume is not None
-            or continue_last
-        ):
-            typer.echo(
-                "error: --name cannot be combined with --prompt, --loop, --chain, "
-                "--resume or --continue",
-                err=True,
+    if no_project_config:
+        os.environ[NO_PROJECT_CONFIG_ENV_VAR] = "1"
+    headers = _parse_headers(header)
+    output = _RunOutput(model=model) if output_format == "json" else None
+    try:
+        with redirect_stdout(sys.stderr) if output is not None else nullcontext():
+            headless_only = (
+                prompt is None or setup or hooks_test or loop is not None or chain is not None
             )
-            raise typer.Exit(EXIT_STARTUP)
-    if loop is not None:
-        raise typer.Exit(
-            run_loop_mode(
-                loop,
-                loop_cmd=loop_cmd,
-                max_iterations=max_iterations,
-                model=model,
-                provider=provider,
-                base_url=base_url,
-                api_key=api_key,
-                auth_policy=auth_policy,
-                tls_verify=not no_tls_verify,
-                read_only=read_only,
-                allowed_tools=allowed_tools,
+            if output is not None and (
+                setup or hooks_test or all(value is None for value in (prompt, loop, chain))
+            ):
+                _startup_error("JSON output requires --prompt, --loop, or --chain")
+            if (max_cost is not None or timeout is not None) and headless_only:
+                _startup_error("--max-cost and --timeout require --prompt")
+            if skill and headless_only:
+                _startup_error("--skill requires --prompt")
+            if read_only and worktree is not None:
+                _startup_error(
+                    "--worktree is refused under --safe (git worktree add writes a branch)"
+                )
+            if setup:
+                raise typer.Exit(run_setup())
+            if hooks_test:
+                raise typer.Exit(run_hooks_test())
+            check_dependencies()
+            if sum(x is not None for x in (prompt, loop, chain)) + acp > 1:
+                _startup_error("--prompt, --loop, --chain and --acp are mutually exclusive")
+            if name is not None:
+                if (error := validate_name(name)) is not None:
+                    _startup_error(f"invalid session name: {error}")
+                if (
+                    prompt is not None
+                    or loop is not None
+                    or chain is not None
+                    or acp
+                    or resume is not None
+                    or continue_last
+                ):
+                    _startup_error(
+                        "--name cannot be combined with --prompt, --loop, --chain, --acp, "
+                        "--resume or --continue"
+                    )
+            common: dict[str, Any] = {
+                "model": model,
+                "thinking": thinking,
+                "headers": headers,
+                "provider": provider,
+                "base_url": base_url,
+                "api_key": api_key,
+                "auth_policy": auth_policy,
+                "tls_verify": not no_tls_verify,
+                "read_only": read_only,
+                "allowed_tools": allowed_tools,
+            }
+            if acp:
+                raise typer.Exit(run_acp(**common, max_turns=max_turns))
+            if loop is not None:
+                raise typer.Exit(
+                    run_loop_mode(
+                        loop,
+                        loop_cmd=loop_cmd,
+                        max_iterations=max_iterations,
+                        **common,
+                        _output=output,
+                    )
+                )
+            if chain is not None:
+                raise typer.Exit(
+                    run_chain_mode(
+                        chain,
+                        **common,
+                        _output=output,
+                    )
+                )
+            if prompt is None:
+                raise typer.Exit(
+                    run_interactive(
+                        **common,
+                        max_turns=max_turns,
+                        resume=resume,
+                        continue_last=continue_last,
+                        no_color=no_color,
+                        worktree=worktree,
+                        name=name,
+                    )
+                )
+            if prompt == _STDIN_MARKER:
+                prompt = _read_stdin_prompt()
+            raise typer.Exit(
+                run_headless(
+                    prompt,
+                    **common,
+                    skills=skill,
+                    max_turns=max_turns,
+                    worktree=worktree,
+                    max_cost=max_cost,
+                    timeout=timeout,
+                    _output=output,
+                )
             )
-        )
-    if chain is not None:
-        raise typer.Exit(
-            run_chain_mode(
-                chain,
-                model=model,
-                provider=provider,
-                base_url=base_url,
-                api_key=api_key,
-                auth_policy=auth_policy,
-                tls_verify=not no_tls_verify,
-                read_only=read_only,
-                allowed_tools=allowed_tools,
-            )
-        )
-    if prompt is None:
-        raise typer.Exit(
-            run_interactive(
-                model=model,
-                provider=provider,
-                base_url=base_url,
-                api_key=api_key,
-                auth_policy=auth_policy,
-                tls_verify=not no_tls_verify,
-                read_only=read_only,
-                allowed_tools=allowed_tools,
-                max_turns=max_turns,
-                resume=resume,
-                continue_last=continue_last,
-                no_color=no_color,
-                worktree=worktree,
-                name=name,
-            )
-        )
-    if prompt == _STDIN_MARKER:
-        if sys.stdin.isatty():
-            typer.echo("error: -p without a value requires a piped prompt on stdin", err=True)
-            raise typer.Exit(EXIT_STARTUP)
-        prompt = sys.stdin.read().strip()
-        if not prompt:
-            typer.echo("error: empty prompt on stdin", err=True)
-            raise typer.Exit(EXIT_ERROR)
-    raise typer.Exit(
-        run_headless(
-            prompt,
-            model=model,
-            provider=provider,
-            base_url=base_url,
-            api_key=api_key,
-            auth_policy=auth_policy,
-            tls_verify=not no_tls_verify,
-            read_only=read_only,
-            allowed_tools=allowed_tools,
-            max_turns=max_turns,
-            worktree=worktree,
-        )
-    )
+    except KeyboardInterrupt:
+        if output is None:
+            raise
+        output.stop_reason = "interrupted"
+        typer.echo("error: interrupted", err=True)
+        raise typer.Exit(EXIT_ERROR) from None
+    finally:
+        if output is not None:
+            output.emit()
 
 
 def main() -> None:

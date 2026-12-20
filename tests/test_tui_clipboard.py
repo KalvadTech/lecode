@@ -7,6 +7,7 @@ from io import StringIO
 
 from rich.console import Console
 from tests.fakes import FakeProvider
+from tests.tui_helpers import build_tui_app
 
 from lecode.agent.builder import build_runtime
 from lecode.config.models import Config
@@ -81,18 +82,7 @@ def make_app(tmp_path, monkeypatch):
     monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
     config = Config()
     config.notifications.enabled = False
-    store = SessionStore()
-    session = store.create("s", tmp_path, model=config.llm.model)
-    runtime = build_runtime(config, tmp_path, session=session, store=store)
-    out = StringIO()
-    app = TuiApp(
-        config,
-        runtime,
-        FakeProvider([]),
-        session,
-        store,
-        console=Console(record=True, file=out, width=200),
-    )
+    app, out = build_tui_app(tmp_path, FakeProvider([]), config)
     return app, out
 
 

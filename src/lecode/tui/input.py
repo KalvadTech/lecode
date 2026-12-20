@@ -23,7 +23,9 @@ import subprocess
 import tempfile
 import time
 from collections.abc import AsyncGenerator, Callable, Iterable
+from itertools import islice
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from prompt_toolkit.application.run_in_terminal import run_in_terminal
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
@@ -33,6 +35,9 @@ from prompt_toolkit.history import History
 from lecode.extras.proc import run_proc
 from lecode.session.model import EventRecord
 
+if TYPE_CHECKING:
+    from lecode.session.storage import Session, SessionStore
+
 #: Maximum number of history entries offered to the editor.
 HISTORY_CAP = 1000
 
@@ -41,6 +46,9 @@ FILE_CACHE_TTL_S = 2.0
 
 #: Timeout for the fd subprocess itself.
 FD_TIMEOUT_S = 5.0
+
+#: Max path completions offered (same cap as the @ picker's file branch).
+PATH_COMPLETION_LIMIT = 20
 
 #: Word characters for Ctrl-W (kill word back).
 _WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
@@ -52,7 +60,7 @@ _WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012
 class SessionHistory(History):
     """Per-session prompt_toolkit history with a draft slot, in the JSONL."""
 
-    def __init__(self, store: object, session: object, cap: int = HISTORY_CAP) -> None:
+    def __init__(self, store: SessionStore, session: Session, cap: int = HISTORY_CAP) -> None:
         super().__init__()
         self._store = store
         self._session = session
@@ -78,15 +86,20 @@ class SessionHistory(History):
         self._strings = strings[-self._cap :]
         self._draft = draft
 
-    def rebind(self, session: object) -> None:
+    def rebind(self, session: Session) -> None:
         """Point at another session (``/new``, ``/resume`` mid-TUI)."""
         self._session = session
         self._load()
+        # History.load() caches what it read; drop it so this session's
+        # entries are read on the next load.
+        self._loaded = False
+        self._loaded_strings = []
 
     # -- prompt_toolkit History interface ------------------------------------
 
     def load_history_strings(self) -> Iterable[str]:
-        return list(self._strings)
+        # prompt_toolkit expects the most recent entry first.
+        return list(reversed(self._strings))
 
     def store_string(self, string: str) -> None:
         if not string.strip():
@@ -212,6 +225,10 @@ def _path_token_before_cursor(document: Document) -> str | None:
     token = before.split(" ")[-1] if before else ""
     if not token:
         return None
+    # Buffer-start trigger chars: "/" (commands) and "." (personas) own the
+    # input — except "./" and "../", which are explicit path prefixes.
+    if before == token and token[0] in "/." and not token.startswith(("./", "../")):
+        return None
     if "/" in token or token.startswith(("~", ".")):
         return token
     return None
@@ -292,15 +309,15 @@ class PathCompleter(Completer):
 
     async def get_completions_async(
         self, document: Document, complete_event: CompleteEvent
-    ) -> AsyncGenerator[Completion, None]:
+    ) -> AsyncGenerator[Completion]:
         token = _path_token_before_cursor(document)
         if token is None:
             return
         # fd lists paths relative to cwd; normalize the user's "./" away.
         prefix = token[2:] if token.startswith("./") else token
-        for path in await self._lister.files():
-            if path.startswith(prefix):
-                yield Completion(path, start_position=-len(token))
+        matches = (path for path in await self._lister.files() if path.startswith(prefix))
+        for path in islice(matches, PATH_COMPLETION_LIMIT):
+            yield Completion(path, start_position=-len(token))
 
     def get_completions(self, document: Document, complete_event: CompleteEvent):
         # Unused: prompt_toolkit drives the async variant.

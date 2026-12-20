@@ -7,8 +7,10 @@ lecode reads TOML config only (`config.toml`):
   on first run.
 - **Project**: `.lecode/config.toml`, found by walking from the cwd up to
   the git root. Deep-merged over the global config: dicts merge recursively,
-  scalars and lists replace.
-- **CLI flags** apply on top of both (`--model`, `--provider`, `--base-url`,
+  scalars and lists replace. `--no-project-config` or
+  `LECODE_NO_PROJECT_CONFIG=1` skips it, together with project agents,
+  skills and prompts (see [Untrusted repositories](cli.md#untrusted-repositories)).
+- **CLI flags** apply on top of both (`--model`, `--thinking`, `--header`, `--provider`, `--base-url`,
   `--api-key`, …).
 
 Unknown keys produce startup warnings. `schema_version = 1` is the current
@@ -18,6 +20,22 @@ The API key resolution chain is: `--api-key` > provider env var
 (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, or `[custom_providers.*].api_key_env`)
 > `[llm].api_key` in the config file. If you store the key in the file, keep
 it owner-only (`chmod 600`); `lecode --setup` does that for you.
+
+`--thinking none|low|medium|high` overrides reasoning effort for one run in
+interactive (including resume), headless, loop, and chain modes. `none` omits
+the reasoning-effort field, leaving the provider's default behavior in effect.
+
+Repeat `--header 'Name: value'` to supply HTTP headers for that run's chat and
+catalog requests, for example
+`lecode -p 'Review this code' --thinking high --header 'X-Team: infra'`.
+Names are case-insensitive: CLI headers override
+provider headers and the last flag with the same name wins. A resolved API key
+still takes precedence over an explicit Authorization header. `--auth-policy none`
+suppresses generated API-key auth but permits explicit Authorization;
+`required` still requires an API key. Values may contain colons or be empty;
+surrounding spaces and tabs are trimmed. Invalid names, control characters
+(except tabs in values), and non-ASCII values are rejected without echoing the
+header value. Run headers are never written to config or session files.
 
 ## `[llm]`
 
@@ -38,7 +56,9 @@ startup (context windows, pricing, modalities). When the fetch fails the
 catalog is empty — models lose pricing/modality annotations and costs report
 as unknown until the provider reports usage — and nothing is cached on disk. Plain
 OpenAI-shaped `/models` responses (id only) get a 128k
-default context window and zeroed pricing.
+default context window and unknown pricing. Missing or invalid prices are
+distinct from explicit zero prices. Headless `--max-cost` rejects unknown
+prices before admitting any request for that model.
 
 ### `[llm.system_prompt]`
 
@@ -54,8 +74,10 @@ default context window and zeroed pricing.
 |---|---|---|
 | `enabled` | `true` | auto-compact when approaching the context window |
 | `buffer_tokens` | `20000` | headroom kept below the window |
-| `on_overflow` | `"continue"` | `continue` \| `pause` when even compaction can't fit |
-| `mid_turn_threshold` | unset | token count that triggers mid-turn compaction |
+| `mid_turn_threshold` | unset | absolute token count that triggers compaction on tool-loop rounds after the first (instead of window − buffer) |
+
+If compaction cannot make a request fit safely, the run pauses. The unused
+`on_overflow` option was removed; existing occurrences are ignored.
 
 ## `[agent]`
 
@@ -73,6 +95,63 @@ default context window and zeroed pricing.
 |---|---|---|
 | `enabled` | `{}` | per-tool on/off, e.g. `enabled = { bash = false }` |
 | `allowlist` | `[]` | when non-empty, only these tools are registered |
+
+## `[worktree]`
+
+| field | default | meaning |
+|---|---|---|
+| `validation` | `[]` | ordered list of validation commands run in the worker checkout before integration |
+
+```toml
+[worktree]
+validation = ["uv run ruff check", "uv run python -m pytest"]
+```
+
+Lists replace inherited lists, so a project can explicitly set `validation = []`.
+**Empty means an explicit human gate**, not automatic approval or successful
+validation. Integrating without checks requires a human decision for that operation,
+passed as `allow_unvalidated=True`. Tool auto-approval never supplies that decision.
+Blank commands are rejected. Configuring checks does not grant permission to run them.
+
+### Worker lifecycle integration API
+
+These `WorktreeManager` primitives are for the worker/tool caller to wire at an
+idle boundary, after stopping or joining the worker:
+
+- `await reconcile(name, *, recreate=False) -> WorktreeInspection` verifies the
+  checkout against its sidecar and its pinned immediate parent. It merges the
+  parent's latest committed HEAD into a clean worker for follow-up work. Dirty
+  or in-progress work is returned unchanged. A conflicting merge raises
+  `WorktreeError` and remains visible in the worker. It never resets or rebases.
+  Missing checkouts raise a clean error unless `recreate=True` was explicitly
+  requested. Recreation uses the surviving worker branch, or the recorded base
+  commit if the branch is gone, then merges current parent progress.
+  **Missing uncommitted content cannot be recovered.**
+- `await integrate(name, *, reviewed_head, validation, validation_runner,
+  allow_unvalidated=False) -> MergeResult` requires the parent model to review
+  the actual diff against the pinned destination and approve the exact full
+  commit hash. The mechanical gate cannot judge whether that review was honest.
+  `ValidationRunner` is `Callable[[str, Path], Awaitable[ProcResult]]`, using
+  `lecode.extras.proc.ProcResult`. The caller must dispatch every command through
+  `ToolRegistry` and map denials/failures to nonzero results. There is no built-in
+  shell runner. If merging destination progress changes the candidate HEAD,
+  integration stops with `WorktreeError` requiring a fresh diff review and hash.
+  Checks validate that exact candidate. Changed HEADs, dirty checkouts, in-progress
+  Git operations, and replaced or switched destinations prevent integration.
+  Only a fast-forward of the pinned parent is performed. No push occurs.
+- `await cleanup_worker(name, *, discard=False) -> WorktreeInfo` proves that the
+  clean worker's **current** HEAD is an ancestor of its current pinned destination,
+  then removes the checkout and uses safe branch deletion (`-d`). Extra commits
+  after integration prevent cleanup. Only explicit human `discard=True` permits
+  deleting dirty or unmerged work and force-deleting its branch. Checkout identity
+  checks still apply. Sidecars and session data are retained.
+
+These operations serialize by canonical common Git directory and destination
+branch using a cancellable, nonblocking `flock`. Lock sidecars are never unlinked.
+The caller must also keep workers idle and prevent concurrent tool writes to the
+worker or parent during the operation. Destination path, repository identity and
+branch are pinned; the helper never silently switches branches. A nested worker
+integrates into its immediate parent, not directly into the repository's main branch.
 
 ## `[ui]`
 
@@ -110,21 +189,24 @@ kind = "glob"   # "glob" (default) or "regex"
 ```
 
 Last match wins within a table; deny rules are unbypassable (even in `yolo`),
-and `ask` rules still prompt. Read-class tools (`read`, `grep`, `find_files`,
-`list_dir`, `lsp_diagnostics`, `memory_read`, `memory_search`,
+and `ask` rules still prompt. Read-class tools (`read`, `index`, `grep`,
+`find_files`, `list_dir`, `lsp_diagnostics`, `memory_read`, `memory_search`,
 `task`, and Exa/context7/grep.app MCP tools) are the only tools allowed in
 `readonly`. A 3rd identical consecutive call escalates Allow → Ask, the 4th
 is denied (doom-loop guard).
 
 ## `[notifications]`
 
-Audio notifications (afplay/paplay/aplay, terminal bell fallback).
+Sound notifications (afplay/paplay/aplay, terminal bell fallback) and desktop
+notifications (osascript on macOS, notify-send on Linux).
 
 | field | default | meaning |
 |---|---|---|
 | `enabled` | `true` | master switch (`/notifications on\|off` toggles per session) |
 | `volume` | `0.5` | 0.0–1.0 (afplay only) |
-| `on_finish` / `on_error` / `on_approval` | `true` | per-event toggles |
+| `sound` | `true` | sound channel (player or bell) |
+| `desktop` | `true` | desktop-notification channel |
+| `on_finish` / `on_error` / `on_approval` | `true` | per-event toggles (both channels) |
 
 ## `[signals]`
 
@@ -140,18 +222,14 @@ Payload: `{"event", "session", "ts", …}`; failures are dropped silently.
 
 ## `[mcp]`
 
-| field | default | meaning |
-|---|---|---|
-| `enable_exa` | `true` | auto-configure Exa web search when `EXA_API_KEY` is set |
-| `enable_context7` | `false` | auto-configure the context7 docs server |
-
 `[mcp.servers.<name>]` entries:
 
 | field | default | meaning |
 |---|---|---|
-| `transport` | `"stdio"` | `stdio` \| `http` (streamable HTTP) |
+| `transport` | `"stdio"` | `stdio` \| `http` (streamable HTTP) \| `sse` (legacy) |
 | `command` / `args` / `env` | — | stdio: argv and extra environment |
-| `url` / `headers` | — | http: endpoint and extra headers (bearer tokens go here) |
+| `url` / `headers` | — | http/sse: endpoint and extra headers (static bearer tokens go here) |
+| `auth` | — | http/sse: `"oauth"` enables the interactive OAuth 2.1 flow; credentials in `<config_dir>/mcp-auth/` (0600) |
 | `timeout_s` | `30.0` | per-call timeout |
 | `enabled` | `true` | disabled servers are skipped |
 
@@ -162,6 +240,9 @@ See [mcp.md](mcp.md).
 | field | default | meaning |
 |---|---|---|
 | `enabled` | `true` | spawn language servers, append diagnostics to write/edit |
+
+Language servers stay off under `--safe` and `--no-project-config`, because a
+server can run code from the repository it analyses.
 
 `[lsp.servers.<lang>]` overrides the built-in registry (`command`,
 `file_patterns`) or defines a new language. Diagnostics are fail-open: LSP
@@ -196,9 +277,11 @@ PreToolUse = ["./ci/check-tool.sh"]
 Stop = ["say done"]
 ```
 
-Events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`,
-`SessionStart`, `SessionEnd`, `SubagentStart`, `SubagentEnd`. Hooks can only
-narrow permission verdicts. See [hooks.md](hooks.md).
+Events: `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`,
+`PermissionResult`, `UserPromptSubmit`, `Stop`, `SessionStart`, `SessionEnd`,
+`SubagentStart`, `SubagentEnd`, `PreCompact`, `PostCompact`, `Interrupt`,
+`Notification`. Hooks can only narrow permission verdicts; only `PreToolUse`
+and `UserPromptSubmit` deny-verdicts are enforced. See [hooks.md](hooks.md).
 
 ## `[custom_providers]`
 
@@ -207,6 +290,7 @@ narrow permission verdicts. See [hooks.md](hooks.md).
 ```toml
 [custom_providers.local]
 base_url = "http://localhost:11434/v1"
+api_key = "sk-..."              # optional
 api_key_env = "LOCAL_API_KEY"   # optional
 auth_policy = "none"            # auto | required | none
 # headers = { X-Team = "infra" }

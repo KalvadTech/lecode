@@ -14,14 +14,11 @@ from pathlib import Path
 import pytest
 
 from lecode.agent.builder import build_runtime
-from lecode.agent.tools import ToolRegistry
 from lecode.config.models import Config, McpServerConfig
 from lecode.extras.mcp_client import (
     MCP_EXTRA,
     McpManager,
-    all_server_configs,
     attach_mcp,
-    auto_servers,
 )
 from lecode.permission import Decision, PermissionChecker
 
@@ -35,9 +32,8 @@ def mock_server_config(**kwargs) -> McpServerConfig:
 
 
 def mcp_config(**server_kwargs) -> Config:
-    """A config with the mock as server "test" and no auto servers."""
+    """A config with the mock as server "test"."""
     config = Config()
-    config.mcp.enable_exa = False
     config.mcp.servers["test"] = mock_server_config(**server_kwargs)
     return config
 
@@ -105,6 +101,49 @@ async def test_disabled_server_skipped():
         assert "disabled" in result.content
     finally:
         await mgr.shutdown()
+
+
+async def test_set_enabled_disable_disconnects_and_refuses_calls(manager):
+    status = await manager.set_enabled("test", False)
+    assert status is not None
+    assert status.state == "disabled"
+    assert manager.tool_wrappers() == []
+    result = await manager.call("test", "echo", {"text": "hi"})
+    assert result.is_error
+    assert "disabled" in result.content
+
+
+async def test_set_enabled_enable_reconnects(manager):
+    await manager.set_enabled("test", False)
+    status = await manager.set_enabled("test", True)
+    assert status is not None
+    assert status.state == "connected"
+    assert status.tools == 4
+    result = await manager.call("test", "echo", {"text": "back"})
+    assert result.content == "echo: back"
+
+
+async def test_set_enabled_connects_a_config_disabled_server():
+    mgr = McpManager(mcp_config(enabled=False))
+    try:
+        await mgr.connect()
+        assert mgr.status()[0].state == "disabled"
+        status = await mgr.set_enabled("test", True)
+        assert status is not None
+        assert status.state == "connected"
+        assert {tool.name for tool in mgr.tool_wrappers()} == {
+            "mcp:test:echo",
+            "mcp:test:boom",
+            "mcp:test:crash",
+            "mcp:test:flaky",
+        }
+    finally:
+        await mgr.shutdown()
+
+
+async def test_set_enabled_unknown_server(manager):
+    assert await manager.set_enabled("nope", False) is None
+    assert await manager.set_enabled("nope", True) is None
 
 
 async def test_bad_command_isolated(tmp_path):
@@ -183,6 +222,14 @@ async def test_attach_registers_tools(runtime_with_mcp):
     assert runtime.ctx.extras[MCP_EXTRA] is manager
 
 
+async def test_set_enabled_syncs_the_registry(runtime_with_mcp):
+    runtime, manager = runtime_with_mcp
+    await manager.set_enabled("test", False)
+    assert not any(n.startswith("mcp:test:") for n in runtime.registry.names())
+    await manager.set_enabled("test", True)
+    assert "mcp:test:echo" in runtime.registry.names()
+
+
 async def test_dispatch_round_trip(runtime_with_mcp):
     runtime, _ = runtime_with_mcp
     message = await runtime.registry.dispatch(
@@ -192,9 +239,24 @@ async def test_dispatch_round_trip(runtime_with_mcp):
     assert message["content"] == "echo: via dispatch"
 
 
+@pytest.mark.parametrize(
+    ("allowed", "expected"),
+    [(["read"], ["read"]), (["read", "mcp:test:echo"], ["mcp:test:echo", "read"])],
+)
+async def test_allowed_tools_filters_mcp_tools(tmp_path, monkeypatch, allowed, expected):
+    monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    runtime = build_runtime(mcp_config(), tmp_path, allowed_tools=allowed)
+    manager = await attach_mcp(runtime.registry, runtime.ctx)
+    try:
+        assert manager.status()[0].tools > 0
+        assert runtime.registry.names() == expected
+    finally:
+        await manager.shutdown()
+
+
 async def test_dispatch_denied_in_readonly_mode(tmp_path, monkeypatch):
     monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
-    runtime = build_runtime(mcp_config(), tmp_path, mode="readonly")
+    runtime = build_runtime(mcp_config(), tmp_path, read_only=True)
     manager = await attach_mcp(runtime.registry, runtime.ctx)
     try:
         message = await runtime.registry.dispatch(
@@ -226,65 +288,11 @@ def test_permission_readonly_allows_exa_denies_others():
     assert checker.check("mcp:test:echo", {"text": "x"}).decision == Decision.DENY
 
 
-# -- auto-config ---------------------------------------------------------------------
-
-
-def test_exa_on_by_default_with_key(monkeypatch):
-    monkeypatch.setenv("EXA_API_KEY", "test-key-123")
-    servers = auto_servers(Config())
-    exa = servers["exa"]
-    assert exa.transport == "http"
-    assert "exaApiKey=test-key-123" in exa.url
-    assert exa.headers["Authorization"] == "Bearer test-key-123"
-
-
-def test_exa_skipped_silently_without_key(monkeypatch):
-    monkeypatch.delenv("EXA_API_KEY", raising=False)
-    assert auto_servers(Config()) == {}
-
-
-def test_context7_off_by_default(monkeypatch):
-    monkeypatch.delenv("EXA_API_KEY", raising=False)
-    assert "context7" not in auto_servers(Config())
-
-
-def test_context7_on_with_flag(monkeypatch):
-    monkeypatch.delenv("EXA_API_KEY", raising=False)
-    config = Config()
-    config.mcp.enable_context7 = True
-    servers = auto_servers(config)
-    assert servers["context7"].url == "https://mcp.context7.com/mcp"
-
-
-def test_user_config_overrides_auto(monkeypatch):
-    monkeypatch.setenv("EXA_API_KEY", "k")
-    config = Config()
-    config.mcp.servers["exa"] = mock_server_config()
-    merged = all_server_configs(config)
-    assert merged["exa"].transport == "stdio"  # user definition wins
-
-
-async def test_attach_captures_auto_servers_without_network(tmp_path, monkeypatch, tool_ctx):
-    """EXA_API_KEY set → attach attempts an Exa connect (no network in tests)."""
-    monkeypatch.setenv("EXA_API_KEY", "test-key")
-    attempted: list[tuple[str, McpServerConfig]] = []
-
-    async def fake_connect_one(self, server):
-        attempted.append((server.name, server.config))
-
-    monkeypatch.setattr(McpManager, "_connect_one", fake_connect_one)
-    tool_ctx.config = Config()
-    manager = await attach_mcp(ToolRegistry(), tool_ctx)
-    assert [name for name, _ in attempted] == ["exa"]
-    assert "test-key" in attempted[0][1].url
-    await manager.shutdown()
-
-
 # -- streamable-HTTP transport ---------------------------------------------------------
 
 
 @pytest.fixture
-async def http_port():
+async def http_server():
     """An in-process streamable-HTTP MCP server on a random localhost port."""
     import uvicorn
     from mcp.server.mcpserver import MCPServer
@@ -306,15 +314,19 @@ async def http_port():
             task.cancel()
             raise RuntimeError("uvicorn MCP server did not start")
         await asyncio.sleep(0.02)
-    port = uvicorn_server.servers[0].sockets[0].getsockname()[1]
-    yield port
+    yield uvicorn_server
     uvicorn_server.should_exit = True
     await asyncio.wait_for(task, timeout=10)
 
 
+@pytest.fixture
+async def http_port(http_server):
+    """Just the port of ``http_server``."""
+    yield http_server.servers[0].sockets[0].getsockname()[1]
+
+
 async def test_http_transport_round_trip(http_port):
     config = Config()
-    config.mcp.enable_exa = False
     config.mcp.servers["web"] = McpServerConfig(
         transport="http", url=f"http://127.0.0.1:{http_port}/mcp", timeout_s=5.0
     )
@@ -331,17 +343,93 @@ async def test_http_transport_round_trip(http_port):
         await mgr.shutdown()
 
 
+# -- SSE transport ----------------------------------------------------------------
+
+
+@pytest.fixture
+async def sse_port():
+    """An in-process legacy-SSE MCP server on a random localhost port."""
+    import uvicorn
+    from mcp.server.mcpserver import MCPServer
+
+    server = MCPServer("mock-sse")
+
+    @server.tool()
+    def ping() -> str:
+        """Ping the server."""
+        return "pong"
+
+    app = server.sse_app()
+    uvicorn_config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error")
+    uvicorn_server = uvicorn.Server(uvicorn_config)
+    task = asyncio.ensure_future(uvicorn_server.serve())
+    deadline = asyncio.get_running_loop().time() + 15
+    while not uvicorn_server.started:
+        if asyncio.get_running_loop().time() > deadline:
+            task.cancel()
+            raise RuntimeError("uvicorn MCP server did not start")
+        await asyncio.sleep(0.02)
+    port = uvicorn_server.servers[0].sockets[0].getsockname()[1]
+    yield port
+    uvicorn_server.should_exit = True
+    await asyncio.wait_for(task, timeout=10)
+
+
+async def test_sse_transport_round_trip(sse_port):
+    config = Config()
+    config.mcp.servers["legacy"] = McpServerConfig(
+        transport="sse", url=f"http://127.0.0.1:{sse_port}/sse", timeout_s=5.0
+    )
+    mgr = McpManager(config)
+    await mgr.connect()
+    try:
+        status = mgr.status()[0]
+        assert status.state == "connected"
+        assert status.tools == 1
+        assert "mcp:legacy:ping" in [t.name for t in mgr.tool_wrappers()]
+        result = await mgr.call("legacy", "ping", {})
+        assert result.content == "pong"
+    finally:
+        await mgr.shutdown()
+
+
+# -- OAuth config / wiring ----------------------------------------------------------
+
+
+def test_config_parses_sse_and_oauth():
+    server = McpServerConfig.model_validate(
+        {"transport": "sse", "url": "https://mcp.example/sse", "auth": "oauth"}
+    )
+    assert server.transport == "sse"
+    assert server.auth == "oauth"
+    # defaults unchanged
+    assert McpServerConfig().transport == "stdio"
+    assert McpServerConfig().auth is None
+
+
+async def test_oauth_on_stdio_fails_clearly():
+    mgr = McpManager(mcp_config(auth="oauth"))
+    try:
+        await mgr.connect()
+        status = mgr.status()[0]
+        assert status.state == "failed"
+        assert "oauth" in (status.error or "")
+    finally:
+        await mgr.shutdown()
+
+
 # -- /mcp command -----------------------------------------------------------------------
 
 
 @pytest.fixture
 async def app_with_mcp(tmp_path, monkeypatch):
     """A TUI app double with a connected mock-backed MCP manager installed."""
-    from tests.test_tui_app import make_app
+    from tests.tui_helpers import make_app
 
     app, _, out = make_app(tmp_path, monkeypatch, [])
     manager = McpManager(mcp_config())
     await manager.connect()
+    manager.bind_registry(app.runtime.registry)
     app.runtime.ctx.extras[MCP_EXTRA] = manager
     yield app, manager, out
     await manager.shutdown()
@@ -354,11 +442,10 @@ async def test_mcp_status_command(app_with_mcp):
 
 
 async def test_mcp_status_shows_failed_server(tmp_path, monkeypatch):
-    from tests.test_tui_app import make_app
+    from tests.tui_helpers import make_app
 
     app, _, out = make_app(tmp_path, monkeypatch, [])
     config = Config()
-    config.mcp.enable_exa = False
     config.mcp.servers["broken"] = McpServerConfig(
         transport="stdio", command="no-such-binary-lecode-test"
     )
@@ -387,6 +474,25 @@ async def test_mcp_reconnect_command(app_with_mcp):
     assert "mcp:test:echo" in app.runtime.registry.names()
 
 
+async def test_mcp_disable_enable_commands(app_with_mcp):
+    app, _, out = app_with_mcp
+    await app.handle_command("/mcp disable test")
+    assert "test disabled (its tools left the model's context)" in out.getvalue()
+    assert not any(n.startswith("mcp:test:") for n in app.runtime.registry.names())
+    await app.handle_command("/mcp")
+    assert "test: disabled" in out.getvalue()
+    await app.handle_command("/mcp enable test")
+    assert "test enabled (4 tools)" in out.getvalue()
+    assert "mcp:test:echo" in app.runtime.registry.names()
+
+
+async def test_mcp_enable_disable_unknown_server(app_with_mcp):
+    app, _, out = app_with_mcp
+    await app.handle_command("/mcp enable nope")
+    await app.handle_command("/mcp disable nope")
+    assert out.getvalue().count("unknown MCP server: nope") == 2
+
+
 async def test_mcp_unknown_server(app_with_mcp):
     app, _, out = app_with_mcp
     await app.handle_command("/mcp reconnect nope")
@@ -394,8 +500,27 @@ async def test_mcp_unknown_server(app_with_mcp):
     assert out.getvalue().count("unknown MCP server: nope") == 2
 
 
+async def test_mcp_login_logout_unknown_server(app_with_mcp):
+    app, _, out = app_with_mcp
+    await app.handle_command("/mcp login nope")
+    await app.handle_command("/mcp logout nope")
+    assert out.getvalue().count("unknown MCP server: nope") == 2
+
+
+async def test_mcp_login_requires_oauth_config(app_with_mcp):
+    app, _, out = app_with_mcp
+    await app.handle_command("/mcp login test")  # "test" is stdio without auth = "oauth"
+    assert "not configured with auth = 'oauth'" in out.getvalue()
+
+
+async def test_mcp_logout_without_oauth(app_with_mcp):
+    app, _, out = app_with_mcp
+    await app.handle_command("/mcp logout test")
+    assert "logout applies only to OAuth servers" in out.getvalue()
+
+
 async def test_mcp_command_without_servers(tmp_path, monkeypatch):
-    from tests.test_tui_app import make_app
+    from tests.tui_helpers import make_app
 
     app, _, out = make_app(tmp_path, monkeypatch, [])
     await app.handle_command("/mcp")

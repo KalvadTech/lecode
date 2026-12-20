@@ -6,6 +6,7 @@ import io
 
 import pytest
 from rich.console import Console
+from rich.text import Text
 
 from lecode.agent.builder import build_runtime
 from lecode.config.loader import LoadedConfig, config_dir, load_config
@@ -26,7 +27,6 @@ from lecode.tui.themes import THEME
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setenv("LECODE_SKILLS_DIR", str(tmp_path / "global-skills"))
-    monkeypatch.delenv("EXA_API_KEY", raising=False)
     (tmp_path / ".git").mkdir()
     return tmp_path
 
@@ -79,9 +79,41 @@ def test_report_covers_all_subsystems(env):
     ]
 
 
+def _lsp_row(steps):
+    return next(step for step in steps if step.label == "lsp")
+
+
+def test_lsp_row_says_why_it_is_off(env, monkeypatch):
+    assert _lsp_row(_make(env)[0]).detail == "enabled"
+    assert _lsp_row(_make(env, read_only=True)[0]).detail == "off under --safe"
+    monkeypatch.setenv("LECODE_NO_PROJECT_CONFIG", "1")
+    assert _lsp_row(_make(env)[0]).detail == "off under --no-project-config"
+
+
+def test_memory_report_uses_runtime_project_root(env):
+    _, session, store, runtime, loaded, spec = _make(env)
+    runtime.ctx.extras["memory"].write_long_term("durable project notes")
+    checkout = env / "checkout"
+    checkout.mkdir()
+    runtime.ctx.cwd = checkout
+    steps = build_load_report(
+        config=runtime.ctx.config,
+        loaded=loaded,
+        runtime=runtime,
+        session=session,
+        store=store,
+        cwd=checkout,
+        resumed=False,
+        provider_spec=spec,
+        key_source="none",
+    )
+    memory = next(step for step in steps if step.label == "memory")
+    assert "injected" in memory.detail
+
+
 def test_session_step_new_and_resumed(env):
     steps, session, _store, runtime, loaded, spec = _make(env, name="fresh")
-    assert steps[0].detail == "fresh — new session"
+    assert steps[0].detail == "fresh · new session"
     # resumed shows the message count
     store2 = SessionStore()
     session2 = store2.open(session.meta.id)
@@ -203,60 +235,41 @@ def test_memory_step_states(env):
     assert _step(steps, "memory").detail == "disabled"
 
 
-def test_mcp_step_states(env, monkeypatch):
+def test_mcp_step_states(env):
     steps, *_ = _make(env)
-    # exa on by default but no key
-    assert _step(steps, "mcp").detail == "exa (no EXA_API_KEY)"
-    monkeypatch.setenv("EXA_API_KEY", "k")
-    config = Config(
-        mcp={"enable_context7": True, "servers": {"mine": {"transport": "stdio", "command": "x"}}}
-    )
+    assert _step(steps, "mcp").detail == "no servers"
+    config = Config(mcp={"servers": {"mine": {"transport": "stdio", "command": "x"}}})
     steps, *_ = _make(env, config)
-    mcp = _step(steps, "mcp")
-    assert "exa" in mcp.detail and "context7" in mcp.detail and "mine" in mcp.detail
+    assert _step(steps, "mcp").detail == "mine"
 
 
-def test_mcp_step_live_statuses(env, monkeypatch):
+def test_mcp_step_live_statuses(env):
     from lecode.extras.mcp_client import ServerStatus
     from lecode.tui.loading import WARN
 
-    monkeypatch.setenv("EXA_API_KEY", "k")
     servers = [
-        ServerStatus("context7", "connected", tools=2),
-        ServerStatus("exa", "connected", tools=3),
+        ServerStatus("docs", "connected", tools=2),
+        ServerStatus("web", "connected", tools=3),
         ServerStatus("mine", "failed", error="TimeoutError: connect"),
         ServerStatus("off", "disabled"),
     ]
     steps, *_ = _make(env, mcp_servers=servers)
     mcp = _step(steps, "mcp")
     assert mcp.status == WARN  # one server failed
-    assert "exa: connected · 3 tools" in mcp.detail
-    assert "context7: connected · 2 tools" in mcp.detail
-    assert "mine: failed — TimeoutError: connect" in mcp.detail
+    assert "web: connected · 3 tools" in mcp.detail
+    assert "docs: connected · 2 tools" in mcp.detail
+    assert "mine: failed · TimeoutError: connect" in mcp.detail
     assert "off: disabled" in mcp.detail
 
 
-def test_mcp_step_live_statuses_all_connected(env, monkeypatch):
+def test_mcp_step_live_statuses_all_connected(env):
     from lecode.extras.mcp_client import ServerStatus
     from lecode.tui.loading import OK
 
-    monkeypatch.setenv("EXA_API_KEY", "k")
-    steps, *_ = _make(env, mcp_servers=[ServerStatus("exa", "connected", tools=3)])
+    steps, *_ = _make(env, mcp_servers=[ServerStatus("mine", "connected", tools=3)])
     mcp = _step(steps, "mcp")
     assert mcp.status == OK
-    assert mcp.detail == "exa: connected · 3 tools"
-
-
-def test_mcp_step_live_statuses_exa_key_missing(env, monkeypatch):
-    from lecode.extras.mcp_client import ServerStatus
-    from lecode.tui.loading import WARN
-
-    monkeypatch.delenv("EXA_API_KEY", raising=False)
-    steps, *_ = _make(env, mcp_servers=[ServerStatus("mine", "connected", tools=1)])
-    mcp = _step(steps, "mcp")
-    assert mcp.status == WARN
-    assert "mine: connected · 1 tools" in mcp.detail
-    assert "exa: no EXA_API_KEY" in mcp.detail
+    assert mcp.detail == "mine: connected · 3 tools"
 
 
 def test_permissions_step(env):
@@ -288,11 +301,11 @@ def test_render_prints_ascii_banner_and_byline(env):
     console = Console(file=out, force_terminal=False, no_color=True, width=100)
     render_loading_screen(console, THEME, session_name="demo", steps=steps, cwd=env)
     text = out.getvalue()
-    # figlet "standard" banner for "lecode", byline below it
-    assert "| | ___  ___ ___   __| | ___" in text
-    assert "|_|\\___|\\___\\___/ \\__,_|\\___|" in text
-    assert "by wowi42" in text
-    assert text.index("by wowi42") < text.index("session")  # banner above the panel
+    # pyfiglet "ansi_shadow" banner for "lecode", byline below it
+    assert "██╗" in text
+    assert "╚══════╝╚══════╝" in text
+    assert "by Kalvad" in text
+    assert text.index("by Kalvad") < text.index("session")  # banner above the panel
 
 
 def test_show_loading_screen_never_raises(env, monkeypatch):
@@ -324,16 +337,16 @@ def test_interactive_startup_prints_loading_screen(env, monkeypatch, capsys):
     import lecode.cli as cli
 
     monkeypatch.setattr(cli, "build_provider", lambda config, api_key=None: object())
-    monkeypatch.setattr(cli, "TuiApp", _FakeTui)
+    monkeypatch.setattr("lecode.tui.app.TuiApp", _FakeTui)
     monkeypatch.setattr(cli, "_run_tui", _fake_run_tui)
-    code = cli.run_interactive()
+    code = cli.run_interactive(name="loading-test")
     assert code == 0
     out = capsys.readouterr().out
     # ASCII banner up front, then progressive step lines
-    assert "| | ___  ___ ___   __| | ___" in out
-    assert "by wowi42" in out
-    assert "config" in out and "provider" in out and "session" in out
-    assert out.index("| | ___") < out.index("provider")  # banner before the steps
+    assert "██╗" in out
+    assert "by Kalvad" in out
+    assert "ready" in out and "loading-test" in out and "tools" in out
+    assert out.index("██╗") < out.index("ready")  # banner before the summary
 
 
 class _FakeTui:
@@ -373,7 +386,7 @@ def test_catalog_fetch_runs_in_background(env, monkeypatch):
         events.append("fetch-done")
         return LoadedCatalog(Catalog.default(), "live", 427)
 
-    monkeypatch.setattr(cli, "TuiApp", FakeTui)
+    monkeypatch.setattr("lecode.tui.app.TuiApp", FakeTui)
     monkeypatch.setattr(cli, "_run_tui", fake_run_tui)
     monkeypatch.setattr(cli, "fetch_catalog", slow_fetch)
     assert cli.run_interactive() == 0
@@ -404,35 +417,56 @@ def test_progressive_banner_prints_immediately():
     console, out = _record_console()
     LoadingProgress(console).banner()
     text = out.getvalue()
-    assert "| | ___  ___ ___   __| | ___" in text
-    assert "by wowi42" in text
+    assert "██╗" in text
+    assert "by Kalvad" in text
 
 
-def test_progressive_steps_append_in_order():
-    from lecode.tui.loading import LoadingProgress, LoadStep
+def test_banner_byline_and_gradient():
+    from lecode.tui.loading import print_banner
+
+    out = io.StringIO()
+    console = Console(
+        file=out, force_terminal=True, color_system="truecolor", no_color=False, width=100
+    )
+    print_banner(console, THEME)
+    raw = out.getvalue()
+    text = Text.from_ansi(raw).plain
+    assert "by Kalvad" in text
+    assert " — " not in text  # no random tagline
+    # the banner is colored per column — leftmost glyph is the deep-purple endpoint
+    assert "38;2;124;58;237" in raw  # #7c3aed as an ANSI truecolor escape
+
+
+def test_progressive_steps_collapse_into_ready_line():
+    from lecode.tui.loading import SKIP, WARN, LoadingProgress, LoadStep
 
     console, out = _record_console()
     progress = LoadingProgress(console)
     progress.banner()
     progress.step(LoadStep("config", "defaults (no config file)"))
-    progress.pending("models", "fetching live from openrouter…")
-    progress.step(LoadStep("models", "427 fetched live from the provider"))
+    progress.step(LoadStep("session", "fix-auth · new session"))
+    progress.step(LoadStep("hooks", "none configured", SKIP))
+    progress.step(LoadStep("tools", "42 tools"))
+    assert "config" not in out.getvalue()  # quiet until finish
+    progress.step(LoadStep("models", "unavailable (fetch failed)", WARN))
+    progress.finish()
     text = out.getvalue()
-    assert "✓ config" in text
-    assert "… models" in text  # pending line shown while the fetch runs
-    assert text.index("… models") < text.index("427 fetched")
-    # banner comes before any step
-    assert text.index("| | ___") < text.index("✓ config")
+    lines = [ln for ln in text.splitlines() if ln.startswith(" ")]
+    assert lines[-2].startswith(" ! models") and "unavailable" in lines[-2]
+    ready = " ".join(lines[-1].split())
+    assert ready == "✓ ready fix-auth · new session · 42 tools · /doctor for details"
+    assert "config" not in text and "hooks" not in text
+    assert text.index("██╗") < text.index("! models")
 
 
-def test_progressive_step_multiline_detail_indented():
-    from lecode.tui.loading import LoadingProgress, LoadStep
+def test_progressive_step_multiline_warning_indented():
+    from lecode.tui.loading import WARN, LoadingProgress, LoadStep
 
     console, out = _record_console()
-    LoadingProgress(console).step(LoadStep("provider", "openrouter · url\nmodel gpt · no key"))
+    LoadingProgress(console).step(LoadStep("mcp", "a: failed · x\nb: connected", WARN))
     lines = out.getvalue().splitlines()
-    assert lines[0].startswith(" ✓ provider")
-    assert lines[1].startswith(" " * 4) and "model gpt" in lines[1]
+    assert lines[0].startswith(" ! mcp")
+    assert lines[1].startswith(" " * 4) and "b: connected" in lines[1]
 
 
 def test_progressive_never_raises(monkeypatch):
@@ -450,3 +484,4 @@ def test_progressive_never_raises(monkeypatch):
     )
     progress.step(LoadStep("config", "x"))  # no exception
     progress.step(None)  # nothing to report: fine
+    progress.finish()  # no exception

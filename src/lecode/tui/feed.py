@@ -14,34 +14,43 @@ stream end — as a muted one-liner when ``collapse_thinking`` is on, else as
 a full muted panel. All output goes through the injected console so tests
 can record with ``Console(record=True, file=StringIO())``.
 
-Logbook style: every discrete line carries a ``[HH:MM:SS]`` timestamp — except
-the user-input echo, which prints verbatim — and action lines (tool calls,
-tool results) end with the live ``ctx used/window · $cost-so-far`` segment
-when a ``metrics`` callable is bound (the TUI binds it to the statusline
-state).
+Logbook style: every discrete line carries a dimmed ``[HH:MM:SS]`` timestamp,
+except the user-input echo, which prints verbatim after a blank line. Tool
+lines stay scannable: a call is one attributed line, a successful result is a
+one-line summary (``✔ name · first line (+N lines)``), and only failures keep a
+head of raw output. Live context and cost live in the statusline, not on each
+line. A completed streamed answer is rendered as Markdown; live tokens stay raw
+in the bound sink, when one is bound.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
 
-from lecode.tui.statusline import context_meter, format_cost, human_tokens
-from lecode.tui.themes import Theme
+from lecode.tui.display import clip_cells, status_glyph
+from lecode.tui.model_table import build_model_table
+from lecode.tui.statusline import context_meter, estimate_tokens, format_cost, human_tokens
+from lecode.tui.themes import CODE_THEME, Theme
+
+if TYPE_CHECKING:
+    from lecode.providers.catalog import ModelInfo
+    from lecode.tui.agents import AgentRun
 
 #: Max length of a rendered tool-call line.
 TOOL_CALL_MAX_LEN = 120
 
-#: Lines of a tool result shown before elision kicks in.
+#: Lines of a failed tool result shown before elision kicks in.
 TOOL_RESULT_HEAD_LINES = 10
 
-#: ``(context_used, context_window, cost_usd)`` at render time.
-MetricsFn = Callable[[], tuple[int, int, float]]
+#: Max characters of a successful tool result's one-line summary.
+TOOL_RESULT_SUMMARY_MAX_LEN = 140
 
 
 class Feed:
@@ -55,8 +64,6 @@ class Feed:
         self._stream_printed = False
         self._stream_parts: list[str] = []
         self._thinking_parts: list[str] = []
-        #: Live context/cost source for the logbook suffix (None = no suffix).
-        self.metrics: MetricsFn | None = None
         #: When bound (the TUI), content tokens are mirrored to an in-layout
         #: live region and flushed to the scrollback only once complete.
         self.stream_sink: Callable[[str], None] | None = None
@@ -68,12 +75,11 @@ class Feed:
     def _stamp() -> str:
         return datetime.now().strftime("%H:%M:%S")
 
-    def _suffix(self) -> str:
-        """`` · ctx 12.3k/200.0k · $0.0412`` when metrics are bound."""
-        if self.metrics is None:
-            return ""
-        used, window, cost = self.metrics()
-        return f" · ctx {human_tokens(used)}/{human_tokens(window)} · {format_cost(cost)}"
+    def _line(self, body: str, style: str) -> Text:
+        """A logbook line: dimmed timestamp, then ``body`` in ``style``."""
+        line = Text(f"[{self._stamp()}] ", style=self._theme.muted)
+        line.append(body, style=style)
+        return line
 
     # -- transient activity -----------------------------------------------------
     # No printed activity line: the statusline carries the spinner + activity
@@ -81,12 +87,13 @@ class Feed:
     # clobbered streamed output under patch_stdout.)
 
     def user_message(self, text: str) -> None:
-        """Echo the user's input as ``> text`` — verbatim, no timestamp/suffix."""
-        self._console.print(f"> {text}", markup=False, highlight=False)
+        """Echo the user's input as ``> text`` after a blank line, no timestamp."""
+        self._console.print()
+        self._console.print(Text(f"> {text}", style=f"bold {self._theme.accent}"))
 
     def assistant_text(self, markdown: str) -> None:
         """Render a completed assistant message as Markdown."""
-        self._console.print(Markdown(markdown))
+        self._console.print(Markdown(markdown, code_theme=CODE_THEME))
 
     def stream_start(self) -> None:
         """Begin a streaming assistant turn."""
@@ -98,19 +105,16 @@ class Feed:
     def stream_token(self, text: str, *, thinking: bool = False) -> None:
         """Handle one content/reasoning token.
 
-        Reasoning accumulates for stream end. Content accumulates too; with a
-        bound sink it is mirrored live to the in-layout region, otherwise it
-        prints raw immediately (non-TUI use, where no app redraws can eat it).
+        Reasoning accumulates for stream end. Content accumulates too and is
+        mirrored live to the in-layout region when a sink is bound; without a
+        sink it lands in the scrollback only at stream end.
         """
         if thinking:
             self._thinking_parts.append(text)
             return
+        self._stream_parts.append(text)
         if self.stream_sink is not None:
-            self._stream_parts.append(text)
             self.stream_sink(text)
-            self._stream_printed = True
-        else:
-            self._console.print(text, end="", markup=False, highlight=False, soft_wrap=True)
             self._stream_printed = True
 
     def _flush_stream(self) -> None:
@@ -119,16 +123,11 @@ class Feed:
         With a sink, the live region is cleared first and the full text lands
         in the scrollback newline-terminated (safe under patch_stdout).
         """
-        if not self._stream_printed:
-            return
-        if self.stream_sink is not None:
-            full = "".join(self._stream_parts)
-            self._stream_parts = []
-            if self.stream_clear is not None:
-                self.stream_clear()
-            self._console.print(full, markup=False, highlight=False, soft_wrap=True)
-        else:
-            self._console.print()
+        full = "".join(self._stream_parts)
+        self._stream_parts = []
+        if self.stream_sink is not None and self.stream_clear is not None and self._stream_printed:
+            self.stream_clear()
+        self._console.print(Markdown(full, code_theme=CODE_THEME))
         self._stream_printed = False
 
     def stream_end(self) -> None:
@@ -138,14 +137,10 @@ class Feed:
         if not self._thinking_parts:
             return
         full = "".join(self._thinking_parts)
-        count = len(self._thinking_parts)
         self._thinking_parts = []
         if self._collapse_thinking:
             self._console.print(
-                Text(
-                    f"[{self._stamp()}] ▸ thinking ({count} tokens)",
-                    style=self._theme.thinking,
-                )
+                self._line(f"▸ thinking (~{estimate_tokens(full)} tokens)", self._theme.thinking)
             )
         else:
             self._console.print(
@@ -156,45 +151,64 @@ class Feed:
                 )
             )
 
-    def llm_call(self, model: str, turn: int) -> None:
-        """Log one LLM invocation: ``→ model (round N)``."""
-        self._console.print(
-            Text(f"[{self._stamp()}] → {model} (round {turn})", style=self._theme.muted)
-        )
-
     def llm_response(
-        self, model: str, turn: int, input_tokens: int, output_tokens: int, cost_usd: float
+        self,
+        model: str,
+        turn: int,
+        input_tokens: int,
+        output_tokens: int,
+        cost_usd: float,
+        elapsed_s: float = 0.0,
     ) -> None:
-        """Log one finished LLM call: ``← model (round N) · ↑in · ↓out · $cost``."""
-        # The streamed answer text has no trailing newline yet — close it first.
-        self._flush_stream()
+        """Log per-call usage and output tok/s over model-call time when available."""
+        if self._streaming:
+            # The streamed answer text has no trailing newline yet — close it first.
+            self._flush_stream()
         line = (
-            f"[{self._stamp()}] ← {model} (round {turn})"
+            f"← {model} (round {turn})"
             f" · ↑{human_tokens(input_tokens)} in · ↓{human_tokens(output_tokens)} out"
             f" · {format_cost(cost_usd)}"
         )
-        self._console.print(Text(line, style=self._theme.muted))
+        if elapsed_s > 0 and output_tokens > 0:
+            line += f" · {output_tokens / elapsed_s:.1f} tok/s"
+        self._console.print(self._line(line, self._theme.muted))
 
     def tool_call(self, name: str, args_preview: str) -> None:
-        """Render ``⚙ name(args_preview)``, truncated to ~120 chars."""
-        line = f"[{self._stamp()}] ⚙ {name}({args_preview})"
-        if len(line) > TOOL_CALL_MAX_LEN:
-            line = line[: TOOL_CALL_MAX_LEN - 1] + "…"
-        self._console.print(Text(line + self._suffix(), style=self._theme.tool))
+        """Render ``⚙ name(args_preview)``, cut to ``TOOL_CALL_MAX_LEN`` cells."""
+        line = self._line(f"⚙ {name}({args_preview})", self._theme.tool)
+        line.truncate(TOOL_CALL_MAX_LEN, overflow="ellipsis")
+        self._console.print(line)
 
-    def tool_result(self, name: str, content: str, is_error: bool = False) -> None:
-        """Render a tool result head with ``… (N more lines)`` elision.
+    def tool_result(
+        self, name: str, content: str, is_error: bool = False, *, summary: str | None = None
+    ) -> None:
+        """One attributed line: a result summary, or a head of the failure.
 
-        The timestamp/metrics marker goes on its own line after the output,
-        so multi-line output reads top-down and the bookkeeping lands last.
+        Success is a summary (the tool's own ``summary`` when given, else the
+        first non-empty line, clipped, plus a count of the hidden lines), so
+        routine file contents never flood the transcript. Failures keep up to
+        ten raw lines: the ``✗ name`` label in the error color, the body muted.
         """
-        lines = content.splitlines()
-        shown = lines[:TOOL_RESULT_HEAD_LINES]
-        if len(lines) > TOOL_RESULT_HEAD_LINES:
-            shown.append(f"… ({len(lines) - TOOL_RESULT_HEAD_LINES} more lines)")
-        shown.append(f"[{self._stamp()}]{self._suffix()}")
-        style = self._theme.error if is_error else self._theme.muted
-        self._console.print(Text("\n".join(shown), style=style))
+        if is_error:
+            rows = content.splitlines()
+            shown = rows[:TOOL_RESULT_HEAD_LINES]
+            if len(rows) > TOOL_RESULT_HEAD_LINES:
+                shown.append(f"… ({len(rows) - TOOL_RESULT_HEAD_LINES} more lines)")
+            line = self._line(f"✗ {name}", self._theme.error)
+            line.append("\n" + ("\n".join(shown) or "(no output)"), style=self._theme.muted)
+            self._console.print(line)
+            return
+        rows = [row for row in content.splitlines() if row.strip()]
+        if not rows:
+            summary = "(no output)"
+        else:
+            summary = " ".join((summary or rows[0]).split())
+            summary = clip_cells(summary, TOOL_RESULT_SUMMARY_MAX_LEN)
+            if len(rows) > 1:
+                summary += f" (+{len(rows) - 1} lines)"
+        line = self._line("✔ ", self._theme.success)
+        line.append(f"{name} · {summary}", style=self._theme.text)
+        self._console.print(line)
 
     def turn_stats(
         self,
@@ -226,34 +240,55 @@ class Feed:
             activity.append(f"{elapsed_s:.1f}s")
         if activity:
             parts.append(" · ".join(activity))
-        line = f"[{self._stamp()}] " + " · ".join(parts)
-        self._console.print(Text(line, style=self._theme.muted))
+        self._console.print(self._line(" · ".join(parts), self._theme.muted))
+
+    def agent_summary(self, run: AgentRun) -> None:
+        """One attributed line for a finished child run (the roster keeps detail)."""
+        glyph, color = status_glyph(run.status, self._theme, default="done")
+        identity = f"{run.agent} · {run.description}"
+        if run.worker:
+            identity += f" · worker {run.run_id[:8]}"
+        parts = [identity]
+        if run.activity:
+            count = len(run.activity)
+            parts.append(f"{count} tool call{'s' if count != 1 else ''}")
+        if run.status == "error" and run.error:
+            parts.append(clip_cells(run.error.splitlines()[0], 80))
+        if run.worker:
+            parts.append(
+                format_cost(run.cost_usd) + (" incomplete" if run.usage_incomplete else "")
+            )
+        self._console.print(self._line(f"{glyph} " + " · ".join(parts), color))
 
     def review(self, model: str, feedback: str) -> None:
         """Pierre-mode feedback: a labelled block after the stats line."""
-        self._console.print(Text(f"[{self._stamp()}] ◆ pierre ({model})", style=self._theme.accent))
+        self._console.print(self._line(f"◆ pierre ({model})", self._theme.accent))
         self._console.print(Text(feedback, style=self._theme.text))
+
+    def models(self, entries: list[ModelInfo], *, marked_id: str, marker: str) -> None:
+        """Render the catalog as a table; cost/context cells are gradient-colored."""
+        if not entries:
+            self.info("(no models)")
+            return
+        self._console.print(self._line(f"models ({len(entries)})", self._theme.muted))
+        self._console.print(
+            build_model_table(entries, marked_id=marked_id, marker=marker, theme=self._theme)
+        )
 
     def error(self, msg: str) -> None:
         """Render an error one-liner."""
-        self._console.print(Text(f"[{self._stamp()}] ✗ {msg}", style=self._theme.error))
+        self._console.print(self._line(f"✗ {msg}", self._theme.error))
 
     def info(self, msg: str) -> None:
         """Render an informational one-liner."""
-        lines = msg.splitlines()
-        if lines:
-            lines[0] = f"[{self._stamp()}] {lines[0]}"
-        self._console.print(Text("\n".join(lines), style=self._theme.muted))
+        self._console.print(self._line(msg, self._theme.muted))
 
     def permission(self, msg: str) -> None:
         """Render a permission-prompt one-liner."""
-        self._console.print(Text(f"[{self._stamp()}] {msg}", style=self._theme.permission))
+        self._console.print(self._line(msg, self._theme.permission))
 
     def retrying(self, attempt: int, delay_s: float) -> None:
         """Render a retry notice one-liner."""
         self._console.print(
-            Text(
-                f"[{self._stamp()}] retrying (attempt {attempt}) in {delay_s:.1f}s…",
-                style=self._theme.warning,
-            )
+            self._line(f"retrying (attempt {attempt}) in {delay_s:.1f}s…", self._theme.warning)
         )

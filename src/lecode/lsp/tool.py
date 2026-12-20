@@ -2,13 +2,16 @@
 
 Both go through the :class:`~lecode.lsp.manager.LspManager` installed under
 ``ctx.extras["lsp"]`` by ``build_runtime`` (absent when ``[lsp] enabled =
-false``). Everything is fail-open: a total ~3s budget caps the query and any
-error yields no output, so LSP trouble never blocks the agent.
+false``, or under ``--safe`` / ``--no-project-config``, since a language
+server can run repository code). Everything is fail-open: a total ~3s budget
+caps the query and any error yields no output, so LSP trouble never blocks the
+agent.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 
 from lecode.agent.tools.base import Tool, ToolContext, ToolResult
@@ -41,7 +44,9 @@ async def diagnostics_section(ctx: ToolContext, path: Path) -> str:
     try:
         diagnostics = await asyncio.wait_for(manager.diagnostics_for(path), timeout=SECTION_TIMEOUT)
     except Exception:
-        return ""  # fail-open: LSP problems never block the agent
+        # Fail open: LSP problems never block the agent.
+        logging.getLogger(__name__).debug("lsp diagnostics failed for %s", path, exc_info=True)
+        return ""
     if not diagnostics:
         return ""
     return f"\n\n## Diagnostics\n{format_diagnostics(diagnostics)}"

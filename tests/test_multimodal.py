@@ -6,7 +6,7 @@ import base64
 
 import pytest
 from tests.fakes import sample_catalog
-from tests.test_tui_app import make_app, make_blocking_app, wait_for
+from tests.tui_helpers import make_app, make_blocking_app, wait_for
 
 from lecode.agent.tools.base import ToolContext, ToolRegistry
 from lecode.agent.tools.read import ReadTool

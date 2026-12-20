@@ -9,6 +9,7 @@ session store.
 
 from __future__ import annotations
 
+import builtins
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -19,6 +20,14 @@ if TYPE_CHECKING:
 
 #: Handler signature: the app (feed + state seams) plus split arguments.
 CommandHandler = Callable[["TuiApp", list[str]], Awaitable[None]]
+
+#: One argument-picker row: ``(insert, display, meta)``.
+CompletionRow = tuple[str, str, str]
+
+#: Argument-picker provider: ``(app, args typed so far) -> rows``.
+#: Providers gate on ``args`` — a consumed position returns no rows (the
+#: picker closes), a nested one returns the next stage's rows.
+ArgCompletions = Callable[["TuiApp", "list[str]"], "list[CompletionRow]"]
 
 
 class UnknownCommandError(KeyError):
@@ -43,6 +52,12 @@ class SlashCommand:
     handler: CommandHandler
     #: Usage hint shown by ``/help <name>`` (e.g. ``"<mode>"``).
     arg_hint: str | None = None
+    #: Dropdown rows for the command's arguments (the shared picker panel);
+    #: ``None`` = free-text arguments, no argument picker.
+    arg_completions: ArgCompletions | None = None
+    #: Inert-row text when a fresh top-level picker finds no rows (empty
+    #: catalog, no sessions…). ``None`` = render nothing.
+    arg_empty_hint: str | None = None
 
 
 class CommandRegistry:
@@ -58,7 +73,7 @@ class CommandRegistry:
         """Exact lookup only."""
         return self._commands.get(name)
 
-    def list(self) -> list[SlashCommand]:
+    def list(self) -> builtins.list[SlashCommand]:
         """All commands, sorted by name."""
         return [self._commands[name] for name in sorted(self._commands)]
 

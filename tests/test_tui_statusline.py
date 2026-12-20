@@ -1,4 +1,4 @@
-"""Tests for the fixed three-line statusline and git-info lookup."""
+"""Tests for the fixed two-line statusline and git-info lookup."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from lecode.tui.statusline import (
     StatusState,
     context_meter,
     format_cost,
+    format_elapsed,
     git_info,
     human_tokens,
     render_statusline,
@@ -42,32 +43,81 @@ def state(tmp_path):
     )
 
 
-def test_line1_folder_git(state, theme):
-    line1 = render_statusline(state, theme, width=200).plain.splitlines()[0]
-    assert line1 == "dir: myproj · commit: abc1234 · branch: main · diff: ±2 +10 -3"
+def lines(state, theme, width=200):
+    return render_statusline(state, theme, width=width).plain.splitlines()
 
 
-def test_line1_omits_missing_git_fields(state, theme):
+def test_line1_state_model_ctx_cost(state, theme):
+    assert lines(state, theme)[0] == (
+        "ready · openai/gpt-5-mini · ctx ▓▓▓░░ 84.0k/200.0k 42% · $0.0123"
+    )
+
+
+def test_line1_shows_reasoning_override_after_model(state, theme):
+    state.reasoning = "High"
+    assert lines(state, theme)[0] == (
+        "ready · openai/gpt-5-mini High · ctx ▓▓▓░░ 84.0k/200.0k 42% · $0.0123"
+    )
+
+
+def test_line1_omits_reasoning_at_baseline(state, theme):
+    assert "High" not in lines(state, theme)[0]
+
+
+def test_line2_folder_git_session_agent(state, theme):
+    assert lines(state, theme)[1] == (
+        "myproj · main@abc1234 ±2 +10 -3 · session my-session · agent default"
+    )
+
+
+def test_line2_omits_missing_git_fields(state, theme):
     state.git = GitInfo(branch="main")
-    line1 = render_statusline(state, theme, width=200).plain.splitlines()[0]
-    assert line1 == "dir: myproj · branch: main"
+    assert lines(state, theme)[1] == "myproj · main · session my-session · agent default"
     state.git = None
-    line1 = render_statusline(state, theme, width=200).plain.splitlines()[0]
-    assert line1 == "dir: myproj"
+    assert lines(state, theme)[1] == "myproj · session my-session · agent default"
 
 
-def test_line2_model_cost_context(state, theme):
-    line2 = render_statusline(state, theme, width=200).plain.splitlines()[1]
-    assert line2 == "model: openai/gpt-5-mini · cost: $0.0123 · ctx: ▓▓▓░░ 84.0k/200.0k 42%"
+def test_average_speed(state, theme):
+    state.timed_output_tokens = 150
+    state.model_elapsed_s = 6.0
+    assert lines(state, theme)[1].endswith("agent default · 25.0 tok/s")
 
 
-def test_line3_session_agent_tokens_state(state, theme):
-    line3 = render_statusline(state, theme, width=200).plain.splitlines()[2]
-    assert line3 == "session: my-session · agent: default · in: 1.2k · out: 0.4k · ready"
+def test_incomplete_total_stays_visible_with_long_model(state, theme):
+    state.model = "very-long-provider/" + "model" * 20
+    state.usage_incomplete = True
+    line1 = lines(state, theme, width=80)[0]
+    assert line1 == "ready · ctx ▓▓▓░░ 84.0k/200.0k 42% · $0.0123 incomplete"
 
 
-def test_renders_exactly_three_lines(state, theme):
-    assert len(render_statusline(state, theme, width=200).plain.splitlines()) == 3
+def test_state_comes_first_and_survives_narrow_width(state, theme):
+    state.state = StatusLineState.AWAITING_APPROVAL
+    line1 = lines(state, theme, width=60)[0]
+    assert line1.startswith("awaiting approval · ctx")
+    assert "openai" not in line1  # the model is dropped before anything is cut
+
+
+def test_line2_drops_segments_from_the_end(state, theme):
+    state.timed_output_tokens = 150
+    state.model_elapsed_s = 6.0
+    assert lines(state, theme, width=50)[1] == "myproj · main@abc1234 ±2 +10 -3"
+    assert lines(state, theme, width=20)[1] == "myproj"
+
+
+def test_ctx_color_warns_near_full(state, theme):
+    def ctx_style(used):
+        state.context_used = used
+        text = render_statusline(state, theme, width=200)
+        start = text.plain.index("▓")
+        return next(str(span.style) for span in text.spans if span.start <= start < span.end)
+
+    assert ctx_style(84_000) == theme.text
+    assert ctx_style(160_000) == theme.warning
+    assert ctx_style(190_000) == theme.error
+
+
+def test_renders_exactly_two_lines(state, theme):
+    assert len(lines(state, theme)) == 2
 
 
 def test_meter_percents():
@@ -91,32 +141,55 @@ def test_format_cost():
     assert format_cost(1.234) == "$1.23"
 
 
+def test_spinner_frames_are_braille():
+    assert SPINNER_FRAMES == "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
 def test_spinner_frames_cycle(state, theme):
     for frame in (0, 3, 10, 13):
         state.spinner_frame = frame
         state.state = StatusLineState.RUNNING
-        line3 = render_statusline(state, theme).plain.splitlines()[2]
-        assert SPINNER_FRAMES[frame % len(SPINNER_FRAMES)] in line3
-        assert "ready" not in line3
+        line1 = lines(state, theme)[0]
+        assert line1.startswith(SPINNER_FRAMES[frame % len(SPINNER_FRAMES)])
+        assert "ready" not in line1
 
 
 def test_awaiting_approval(state, theme):
     state.state = StatusLineState.AWAITING_APPROVAL
-    line3 = render_statusline(state, theme, width=200).plain.splitlines()[2]
-    assert "awaiting approval" in line3
+    assert lines(state, theme)[0].startswith("awaiting approval")
 
 
-def test_queued_and_steered_suffixes(state, theme):
-    state.queued = 2
-    state.steered = 1
-    line3 = render_statusline(state, theme).plain.splitlines()[2]
-    assert "+2q" in line3
-    assert "+1s" in line3
-    state.queued = 0
-    state.steered = 0
-    line3 = render_statusline(state, theme).plain.splitlines()[2]
-    assert "+2q" not in line3
-    assert "+1s" not in line3
+def test_running_shows_elapsed_and_stop_hint(state, theme):
+    state.state = StatusLineState.RUNNING
+    state.activity = "running bash"
+    state.turn_elapsed_s = 185.4
+    line1 = lines(state, theme)[0]
+    assert line1.startswith(SPINNER_FRAMES[0] + " running bash… 3m05s · ")
+    assert line1.endswith("$0.0123 · ctrl-c stops")
+
+
+def test_stop_hint_only_while_running_and_dropped_first(state, theme):
+    assert "ctrl-c" not in lines(state, theme)[0]
+    state.state = StatusLineState.RUNNING
+    line1 = lines(state, theme, width=70)[0]
+    assert "ctrl-c" not in line1
+    assert "openai/gpt-5-mini" in line1
+
+
+def test_format_elapsed():
+    assert format_elapsed(0) == "0s"
+    assert format_elapsed(59.9) == "59s"
+    assert format_elapsed(60) == "1m00s"
+    assert format_elapsed(3725) == "62m05s"
+
+
+def test_focused_worker_is_named_and_cost_is_total(state, theme):
+    state.focus = "@explore 1a2b3c4d"
+    rendered = lines(state, theme)
+    assert rendered[0].endswith("· total $0.0123")
+    assert "session my-session → @explore 1a2b3c4d" in rendered[1]
+    # the focus outlives optional segments on a narrow terminal
+    assert lines(state, theme, width=50)[1] == "myproj · session my-session → @explore 1a2b3c4d"
 
 
 def test_wide_width_no_truncation(state, theme):
@@ -125,10 +198,9 @@ def test_wide_width_no_truncation(state, theme):
 
 
 def test_narrow_width_truncates_each_line(state, theme):
-    text = render_statusline(state, theme, width=30)
-    lines = text.plain.splitlines()
-    assert len(lines) == 3
-    assert all(len(line) <= 30 for line in lines)
+    rendered = lines(state, theme, width=30)
+    assert len(rendered) == 2
+    assert all(len(line) <= 30 for line in rendered)
 
 
 async def test_git_info_in_repo(tmp_path):

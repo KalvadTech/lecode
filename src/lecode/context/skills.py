@@ -12,12 +12,13 @@ packs collect warnings, never crash.
 
 from __future__ import annotations
 
+import builtins
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from lecode.context.agents_md import find_git_root
+from lecode.config.loader import find_project_path
 from lecode.context.frontmatter import split_frontmatter
 
 SKILL_FILENAME = "SKILL.md"
@@ -49,19 +50,7 @@ def global_skills_dir() -> Path:
 
 def project_skills_dir(cwd: Path | None = None) -> Path | None:
     """Nearest ``.agents/skills/`` from ``cwd`` up to the git root."""
-    start = (cwd or Path.cwd()).resolve()
-    stop = find_git_root(start) or start
-    current = start
-    while True:
-        candidate = current / ".agents" / "skills"
-        if candidate.is_dir():
-            return candidate
-        if current == stop:
-            return None
-        parent = current.parent
-        if parent == current:
-            return None
-        current = parent
+    return find_project_path(cwd or Path.cwd(), ".agents/skills")
 
 
 def _load_pack(skill_file: Path, warnings: list[str]) -> Skill | None:
@@ -95,7 +84,7 @@ class SkillRegistry:
     """The discovered skills plus load warnings."""
 
     def __init__(
-        self, skills: dict[str, Skill] | None = None, warnings: list[str] | None = None
+        self, skills: dict[str, Skill] | None = None, warnings: builtins.list[str] | None = None
     ) -> None:
         self._skills = dict(skills or {})
         self.warnings = list(warnings or [])
@@ -103,7 +92,7 @@ class SkillRegistry:
     def __len__(self) -> int:
         return len(self._skills)
 
-    def list(self) -> list[Skill]:
+    def list(self) -> builtins.list[Skill]:
         """All skills, sorted by name."""
         return [self._skills[name] for name in sorted(self._skills)]
 

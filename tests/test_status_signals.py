@@ -8,8 +8,8 @@ import socket
 import uuid
 from pathlib import Path
 
-from tests.test_tui_app import make_app
 from tests.test_worktree import commit_all, make_repo
+from tests.tui_helpers import make_app
 
 from lecode.config.models import Config
 from lecode.extras.status_signals import GIT_CONFLICT, START, STOP, StatusEmitter

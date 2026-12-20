@@ -15,6 +15,7 @@ the next user message only, then clear.
 from __future__ import annotations
 
 import base64
+import builtins
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -184,7 +185,7 @@ def check_modalities(attachments: list[Attachment], model: str, catalog: Catalog
 
     try:
         info = catalog.get(model)
-    except (ModelNotFoundError, AmbiguousModelError):
+    except ModelNotFoundError, AmbiguousModelError:
         return None  # fail open: unknown model, let the provider decide
     supported = set(info.modalities.input)
     missing = sorted({a.media_kind for a in attachments} - supported)
@@ -215,7 +216,7 @@ class AttachmentStore:
     def __len__(self) -> int:
         return len(self._items)
 
-    def list(self) -> list[Attachment]:
+    def list(self) -> builtins.list[Attachment]:
         return list(self._items)
 
     def add(self, attachment: Attachment) -> None:
@@ -268,7 +269,7 @@ def extract_attachment_refs(text: str, cwd: Path, store: AttachmentStore) -> str
                     store.add(load_attachment(candidate))
                     skip_space = True
                     continue
-                except (OSError, ValueError):
+                except OSError, ValueError:
                     pass  # leave the token as plain text
         kept.append(word)
     return "".join(kept).strip(" \t")  # trim edges left by removed tokens

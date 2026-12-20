@@ -7,7 +7,7 @@ from importlib import resources
 
 import pytest
 import respx
-from tests.test_tui_app import make_app
+from tests.tui_helpers import make_app
 
 from lecode.extras.export import (
     GITHUB_API_URL,

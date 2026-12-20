@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from tests.test_tui_app import make_app, make_blocking_app, wait_for
+from tests.tui_helpers import make_app, make_blocking_app, wait_for
 
 from lecode.session.model import EventRecord
 from lecode.session.storage import SessionStore
@@ -34,7 +34,7 @@ async def test_new_with_name_switches_session(tmp_path, monkeypatch):
     await app.handle_command("/new second-session")
     assert app.session.name == "second-session"
     assert app.session.id != old_id
-    assert app.session.auto_title is False  # an explicit name is never AI-titled
+    assert app.session.auto_title is False
     assert app.runner.session is app.session
     assert app.runtime.ctx.session is app.session
     assert app.status.session_name == "second-session"
@@ -56,8 +56,6 @@ async def test_new_invalid_name_errors(tmp_path, monkeypatch):
 
 
 async def test_new_without_name_auto_names(tmp_path, monkeypatch):
-    """Bare /new starts immediately: timestamp name, AI title from the first
-    message (no name prompt)."""
     app, _, out = make_app(tmp_path, monkeypatch, [])
     old_id = app.session.id
     await app.handle_command("/new")
@@ -351,6 +349,15 @@ async def test_compact_too_little_history(tmp_path, monkeypatch):
     app, _, out = make_app(tmp_path, monkeypatch, [])
     await app.handle_command("/compact")
     assert "not enough history to compact" in out.getvalue()
+
+
+async def test_compact_rejects_busy_turn(tmp_path, monkeypatch):
+    app, provider, out = make_app(tmp_path, monkeypatch, [{"text": "must not call"}])
+    await _fill_session(app, 5)
+    monkeypatch.setattr(app, "turn_busy", lambda: True)
+    await app.handle_command("/compact")
+    assert not provider.requests
+    assert "turn" in out.getvalue() and "running" in out.getvalue()
 
 
 async def test_compact_provider_failure(tmp_path, monkeypatch):
