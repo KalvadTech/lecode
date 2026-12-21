@@ -1037,6 +1037,7 @@ def run_acp(
         catalog_loader=catalog,
         mode="readonly" if read_only else None,
         allowed_tools=_tool_filter(allowed_tools),
+        model_pinned=model is not None,
     )
     try:
         asyncio.run(serve(agent))

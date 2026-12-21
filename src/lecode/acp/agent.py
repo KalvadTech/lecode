@@ -26,6 +26,7 @@ from acp.schema import (
     AgentCapabilities,
     AllowedOutcome,
     CloseSessionResponse,
+    DeleteSessionResponse,
     Implementation,
     InitializeResponse,
     ListSessionsResponse,
@@ -36,22 +37,31 @@ from acp.schema import (
     PromptResponse,
     SessionCapabilities,
     SessionCloseCapabilities,
+    SessionDeleteCapabilities,
     SessionInfo,
     SessionListCapabilities,
     SessionMode,
     SessionModeState,
+    SetSessionConfigOptionResponse,
     SetSessionModeResponse,
     ToolCallUpdate,
 )
 
 from lecode import __version__
 from lecode.acp import mapping
-from lecode.agent.builder import Runtime, build_runtime, refresh_system_prompt
+from lecode.agent.builder import (
+    Runtime,
+    build_runtime,
+    refresh_system_prompt,
+    runtime_prompt_sections,
+)
 from lecode.agent.runner import (
     AgentEvent,
     AgentRunner,
+    CompactionFinished,
     CompactionStarted,
     Error,
+    LlmResponse,
     Reasoning,
     Retrying,
     Token,
@@ -59,14 +69,18 @@ from lecode.agent.runner import (
     ToolResult,
 )
 from lecode.config.models import Config, PermissionMode
+from lecode.context.skills import COMMAND_SLUG, load_skills
 from lecode.extras.background import BACKGROUND_EXTRA
 from lecode.extras.workers import WORKER_EXTRA
 from lecode.hooks import SESSION_END, SESSION_START, USER_PROMPT_SUBMIT
+from lecode.multimodal import describe_content
 from lecode.permission.checker import ApprovalDecision, PermissionChecker
 from lecode.providers import ProviderError
-from lecode.providers.catalog import Catalog
+from lecode.providers.catalog import AmbiguousModelError, Catalog, ModelNotFoundError
 from lecode.providers.types import ChatMessage
-from lecode.session.naming import auto_name
+from lecode.session.compaction import COMPACT_KEEP_TAIL, compact_session
+from lecode.session.naming import auto_name, unique_name
+from lecode.session.stats import session_stats
 from lecode.session.storage import (
     Session,
     SessionInUseError,
@@ -74,6 +88,8 @@ from lecode.session.storage import (
     SessionNotFoundError,
     SessionStore,
 )
+from lecode.session.title import generate_title
+from lecode.slash.commands.status import context_breakdown, render_status
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +102,37 @@ MODES = [
 ]
 
 _MODE_IDS: dict[str, PermissionMode] = {"yolo": "yolo", "readonly": "readonly"}
+
+#: Commands lecode runs itself over ACP; skills with ``register_cmd`` join them.
+BUILTIN_COMMANDS: list[tuple[str, str, str | None]] = [
+    ("compact", "Compact the context now", None),
+    ("mode", "Show or switch the permission mode", "yolo | readonly"),
+    ("status", "Show context usage and session cost", None),
+]
+_BUILTIN_NAMES = frozenset(name for name, _, _ in BUILTIN_COMMANDS)
+
+
+@dataclass
+class _Usage:
+    """Running session totals, so updates never re-read the session file."""
+
+    context: int = 0
+    input: int = 0
+    output: int = 0
+    cost: float = 0.0
+    incomplete: bool = False
+
+    @classmethod
+    def of(cls, store: SessionStore, session: Session) -> _Usage:
+        stats = session_stats(store, session)
+        return cls(
+            stats.context_tokens,
+            stats.input_tokens,
+            stats.output_tokens,
+            stats.cost_usd,
+            stats.usage_incomplete,
+        )
+
 
 ProviderFactory = Callable[[Config], Any]
 CatalogLoader = Callable[[Config], Awaitable[Catalog]]
@@ -104,6 +151,18 @@ class _LiveSession:
     turn: asyncio.Task[Any] | None = None
     #: Tool calls of the running turn, to tie approval requests to their card.
     calls: dict[str, ToolCall] = field(default_factory=dict)
+    title_task: asyncio.Task[None] | None = None
+    usage: _Usage = field(default_factory=_Usage)
+    #: The command list last sent, to resend only when skills change.
+    commands: list[tuple[str, str, str | None]] = field(default_factory=list)
+    #: Open compaction card: ``(id, trigger, tokens before)``.
+    compaction: tuple[str, str, int] | None = None
+    #: Worker cards sent and the usage already counted for each worker.
+    worker_usage: dict[str, tuple[int, int, float]] = field(default_factory=dict)
+
+    @property
+    def config(self) -> Config:
+        return self.runtime.ctx.config
 
     @property
     def id(self) -> str:
@@ -130,6 +189,7 @@ class LecodeAcpAgent:
         mode: PermissionMode | None = None,
         allowed_tools: list[str] | None = None,
         attach_mcp: bool = True,
+        model_pinned: bool = False,
     ) -> None:
         self._config = config
         self._provider_factory = provider_factory
@@ -138,6 +198,8 @@ class LecodeAcpAgent:
         self._read_only = mode == "readonly"
         self._allowed_tools = allowed_tools
         self._attach_mcp = attach_mcp
+        #: ``--model`` was given: it wins over a model saved in a loaded session.
+        self._model_pinned = model_pinned
         self._catalog: Catalog | None = None
         self._sessions: dict[str, _LiveSession] = {}
         self._conn: Client | None = None
@@ -158,10 +220,12 @@ class LecodeAcpAgent:
             protocol_version=min(protocol_version, PROTOCOL_VERSION),
             agent_capabilities=AgentCapabilities(
                 load_session=True,
-                prompt_capabilities=PromptCapabilities(embedded_context=True),
+                prompt_capabilities=PromptCapabilities(embedded_context=True, image=True),
                 mcp_capabilities=McpCapabilities(http=True, sse=True),
                 session_capabilities=SessionCapabilities(
-                    list=SessionListCapabilities(), close=SessionCloseCapabilities()
+                    list=SessionListCapabilities(),
+                    close=SessionCloseCapabilities(),
+                    delete=SessionDeleteCapabilities(),
                 ),
             ),
             agent_info=Implementation(name="lecode", title="lecode", version=__version__),
@@ -171,9 +235,12 @@ class LecodeAcpAgent:
         self, cwd: str, mcp_servers: list[Any] | None = None, **_: Any
     ) -> NewSessionResponse:
         store = SessionStore()
-        session = store.create(auto_name(store), cwd, model=self._config.llm.model)
+        session = store.create(auto_name(store), cwd, model=self._config.llm.model, auto_title=True)
         live = await self._open(store, session, Path(cwd), mcp_servers)
-        return NewSessionResponse(session_id=live.id, modes=self._modes(live))
+        self._after_open(live)
+        return NewSessionResponse(
+            session_id=live.id, modes=self._modes(live), config_options=self._options(live)
+        )
 
     async def load_session(
         self, cwd: str, session_id: str, mcp_servers: list[Any] | None = None, **_: Any
@@ -190,7 +257,8 @@ class LecodeAcpAgent:
         live = await self._open(store, session, Path(cwd), mcp_servers)
         for update in mapping.replay_updates(store.load_for_model(session), live.cwd):
             await self._send(live.id, update)
-        return LoadSessionResponse(modes=self._modes(live))
+        self._after_open(live)
+        return LoadSessionResponse(modes=self._modes(live), config_options=self._options(live))
 
     async def list_sessions(self, cwd: str | None = None, **_: Any) -> ListSessionsResponse:
         store = SessionStore()
@@ -208,6 +276,20 @@ class LecodeAcpAgent:
         if live is not None:
             await self._close(live)
         return CloseSessionResponse()
+
+    async def delete_session(self, session_id: str, **_: Any) -> DeleteSessionResponse:
+        live = self._sessions.pop(session_id, None)
+        if live is not None:
+            await self._close(live)
+        try:
+            SessionStore().delete(session_id)
+        except SessionNotFoundError, ValueError:
+            raise RequestError.invalid_params(
+                {"message": f"unknown session: {session_id}"}
+            ) from None
+        except SessionInUseError as exc:
+            raise RequestError.invalid_request({"message": str(exc)}) from None
+        return DeleteSessionResponse()
 
     async def aclose(self) -> None:
         while self._sessions:
@@ -227,11 +309,50 @@ class LecodeAcpAgent:
         self._apply_mode(live)
         return SetSessionModeResponse()
 
+    async def set_config_option(
+        self, config_id: str, session_id: str, value: str | bool, **_: Any
+    ) -> SetSessionConfigOptionResponse:
+        live = self._live(session_id)
+        if live.turn is not None and not live.turn.done():
+            raise RequestError.invalid_request({"message": "a turn is running"})
+        if config_id == mapping.MODEL_OPTION and isinstance(value, str):
+            catalog = await self._load_catalog()
+            try:
+                model = catalog.get(value).id
+            except ModelNotFoundError, AmbiguousModelError:
+                raise RequestError.invalid_params({"message": f"unknown model: {value}"}) from None
+            live.config.llm.model = model
+            live.runner.model = model
+            live.store.set_model(live.session, model)
+        elif config_id == mapping.THINKING_OPTION and value in mapping.THINKING_LEVELS:
+            live.config.llm.thinking = value
+        else:
+            raise RequestError.invalid_params(
+                {"message": f"invalid config option: {config_id}={value!r}"}
+            )
+        await self._send_usage(live)
+        return SetSessionConfigOptionResponse(config_options=self._options(live))
+
     async def prompt(self, prompt: list[Any], session_id: str, **_: Any) -> PromptResponse:
         live = self._live(session_id)
         if live.turn is not None and not live.turn.done():
             raise RequestError.invalid_request({"message": "a turn is already running"})
-        text = mapping.prompt_text(prompt)
+        await self._refresh_commands(live)
+        content = mapping.prompt_content(prompt)
+        if isinstance(content, str) and (command := mapping.parse_command(content)):
+            name, args = command
+            if name in _BUILTIN_NAMES:
+                await self._run_command(live, name, args)
+                return PromptResponse(stop_reason="end_turn")
+            skill = live.runtime.skills.get(name)
+            if skill is not None:
+                content = skill.body if not args else f"{skill.body}\n\n{args}"
+        if not isinstance(content, str):
+            error = self._image_error(live)
+            if error is not None:
+                await self._send(live.id, mapping.agent_text(error))
+                return PromptResponse(stop_reason="refusal")
+        text = describe_content(content)
         hooks = live.runtime.hooks
         if hooks is not None:
             verdict = await hooks.fire(USER_PROMPT_SUBMIT, prompt=text)
@@ -240,7 +361,9 @@ class LecodeAcpAgent:
                 await self._send(live.id, mapping.agent_text(f"prompt blocked by hook: {reason}"))
                 return PromptResponse(stop_reason="refusal")
 
-        live.store.append_message(live.session, {"role": "user", "content": text})
+        live.store.append_message(live.session, {"role": "user", "content": content})
+        if live.session.auto_title and live.title_task is None:
+            live.title_task = asyncio.create_task(self._auto_title(live, text))
         refresh_system_prompt(live.runtime)
         history: list[ChatMessage] = [{"role": "system", "content": live.runtime.system_prompt}]
         history += live.store.load_for_model(live.session)
@@ -261,6 +384,9 @@ class LecodeAcpAgent:
             return PromptResponse(stop_reason="end_turn")  # reported through the Error event
         finally:
             live.turn = None
+            with suppress(Exception):
+                await self._end_compaction(live, error="compaction did not finish")
+                await self._send_usage(live)
         return PromptResponse(stop_reason=mapping.stop_reason(result.stop_reason))
 
     async def cancel(self, session_id: str, **_: Any) -> None:
@@ -286,6 +412,174 @@ class LecodeAcpAgent:
             current_mode_id=live.mode, available_modes=[m for m in MODES if m.id in allowed]
         )
 
+    def _options(self, live: _LiveSession) -> list[Any]:
+        catalog = self._catalog or Catalog.default()
+        hidden = live.config.ui.hidden_models
+        models = [
+            (m.id, m.name)
+            for m in catalog.all()
+            if not any(m.id == h or m.id.startswith(h) for h in hidden)
+        ]
+        return mapping.config_options(live.runner.model, models, live.config.llm.thinking)
+
+    def _commands(self, live: _LiveSession) -> list[tuple[str, str, str | None]]:
+        # Every skill is a command, as in Claude Code: clients install plain skills.
+        skills = [
+            (skill.name, skill.cmd_info or skill.description, "arguments")
+            for skill in live.runtime.skills.list()
+            if skill.name not in _BUILTIN_NAMES and COMMAND_SLUG.fullmatch(skill.name)
+        ]
+        return BUILTIN_COMMANDS + sorted(skills)
+
+    async def _refresh_commands(self, live: _LiveSession) -> None:
+        """Reload skills from disk; tell the client when the command list changed."""
+        live.runtime.skills = load_skills(live.cwd)
+        commands = self._commands(live)
+        if commands != live.commands:
+            live.commands = commands
+            await self._send(live.id, mapping.commands_update(commands))
+
+    def _after_open(self, live: _LiveSession) -> None:
+        # Sent once the open reply is out, so the client knows the session id.
+        async def announce() -> None:
+            await self._refresh_commands(live)
+            await self._send_usage(live)
+
+        task = asyncio.get_running_loop().create_task(announce())
+        task.add_done_callback(_log_task_error)
+
+    def _window(self, live: _LiveSession) -> int:
+        try:
+            return (self._catalog or Catalog.default()).get(live.runner.model).context_window
+        except ModelNotFoundError, AmbiguousModelError:
+            return live.config.agent.context_window
+
+    async def _send_usage(self, live: _LiveSession) -> None:
+        usage = live.usage
+        cost = None if usage.incomplete else usage.cost
+        await self._send(live.id, mapping.usage_update(usage.context, self._window(live), cost))
+
+    async def _start_compaction(self, live: _LiveSession, trigger: str, before: int) -> None:
+        call_id = f"compaction-{uuid.uuid4().hex[:12]}"
+        live.compaction = (call_id, trigger, before)
+        await self._send(live.id, mapping.compaction_start(call_id, trigger, before))
+
+    async def _end_compaction(self, live: _LiveSession, error: str | None = None) -> None:
+        if live.compaction is None:
+            return
+        call_id, trigger, before = live.compaction
+        live.compaction = None
+        await self._send(live.id, mapping.compaction_done(call_id, trigger, before, error))
+        live.usage = _Usage.of(live.store, live.session)
+
+    def _watch_workers(self, live: _LiveSession) -> None:
+        manager = live.runtime.ctx.extras.get(WORKER_EXTRA)
+        if manager is None:
+            return
+
+        async def progress(worker: Any) -> None:
+            first = worker.id not in live.worker_usage
+            seen = live.worker_usage.get(worker.id, (0, 0, 0.0))
+            totals = worker.usage_totals
+            live.worker_usage[worker.id] = (
+                totals.input_tokens,
+                totals.output_tokens,
+                totals.cost_usd,
+            )
+            live.usage.input += totals.input_tokens - seen[0]
+            live.usage.output += totals.output_tokens - seen[1]
+            live.usage.cost += totals.cost_usd - seen[2]
+            live.usage.incomplete |= worker.usage_incomplete
+            result = worker.result.final_text if worker.result is not None else None
+            await self._send(live.id, mapping.worker_card(worker, first=first, result_text=result))
+
+        manager.progress = progress
+
+    def _image_error(self, live: _LiveSession) -> str | None:
+        try:
+            info = (self._catalog or Catalog.default()).get(live.runner.model)
+        except ModelNotFoundError, AmbiguousModelError:
+            return None  # unknown model: let the provider decide
+        if "image" in info.modalities.input:
+            return None
+        return f"model {info.id} does not support image input; switch model or drop the image"
+
+    async def _auto_title(self, live: _LiveSession, text: str) -> None:
+        try:
+            title = await generate_title(live.client, live.runner.model, text)
+            if title is None or not live.session.auto_title:
+                return
+            live.session.auto_title = False
+            live.store.rename(live.session, unique_name(title, live.store))
+            await self._send(
+                live.id,
+                mapping.title_update(live.session.name, _updated_at(live.store, live.session.meta)),
+            )
+        finally:
+            live.title_task = None
+
+    async def _run_command(self, live: _LiveSession, name: str, args: str = "") -> None:
+        if name == "status":
+            await self._send(live.id, mapping.agent_text(self._status_text(live)))
+            return
+        if name == "mode":
+            await self._send(live.id, mapping.agent_text(await self._mode_command(live, args)))
+            return
+        messages = live.store.visible_messages(live.session)
+        if len(messages) <= COMPACT_KEEP_TAIL:
+            await self._send(live.id, mapping.agent_text("not enough history to compact"))
+            return
+        await self._start_compaction(live, "manual", live.usage.context)
+        summary = await compact_session(
+            live.client,
+            live.store,
+            live.session,
+            live.runner.model,
+            hooks=live.runtime.hooks,
+            config=live.config,
+            catalog=self._catalog,
+            ctx=live.runtime.ctx,
+        )
+        if summary is None:
+            error = "compaction failed: no safe coverage, invalid summary, or sources changed"
+            await self._end_compaction(live, error=error)
+            await self._send(live.id, mapping.agent_text(error))
+        else:
+            await self._end_compaction(live)
+            text = f"compacted {len(messages) - COMPACT_KEEP_TAIL} messages"
+            await self._send(live.id, mapping.agent_text(text))
+        await self._send_usage(live)
+
+    async def _mode_command(self, live: _LiveSession, args: str) -> str:
+        if not args:
+            return f"mode: {live.mode} (available: {', '.join(sorted(self._allowed_modes()))})"
+        mode = _MODE_IDS.get(args)
+        if mode is None or mode not in self._allowed_modes():
+            return f"mode not available: {args}"
+        live.mode = mode
+        self._apply_mode(live)
+        await self._send(live.id, mapping.mode_update(mode))
+        return f"mode: {mode}"
+
+    def _status_text(self, live: _LiveSession) -> str:
+        stats = session_stats(live.store, live.session)
+        groups, total, attachments = context_breakdown(
+            runtime_prompt_sections(live.runtime),
+            live.runtime.registry.openai_tool_specs(),
+            live.store.load_for_model(live.session),
+            stats.context_tokens,
+        )
+        return render_status(
+            groups,
+            total,
+            self._window(live),
+            measured=stats.context_tokens > 0,
+            attachments=attachments,
+            pending=0,
+            usage=(stats.input_tokens, stats.output_tokens, stats.cost_usd, stats.usage_incomplete),
+            cost_scope="session",
+        )
+
     async def _load_catalog(self) -> Catalog:
         if self._catalog is None:
             catalog = None
@@ -298,10 +592,9 @@ class LecodeAcpAgent:
         return self._catalog
 
     def _session_config(self, mcp_servers: list[Any] | None) -> Config:
-        if not mcp_servers:
-            return self._config
+        # A copy per session: model and thinking picks must not leak across sessions.
         config = self._config.model_copy(deep=True)
-        for server in mcp_servers:
+        for server in mcp_servers or []:
             entry = mapping.mcp_server_config(server)
             if entry is None:
                 log.warning("acp: unsupported MCP server type for %r, skipped", server.name)
@@ -324,8 +617,12 @@ class LecodeAcpAgent:
             raise RequestError.invalid_request({"message": str(exc)}) from None
         try:
             catalog = await self._load_catalog()
+            config = self._session_config(mcp_servers)
+            saved = session.switched_model
+            if saved and not self._model_pinned and _known_model(catalog, saved):
+                config.llm.model = saved
             runtime = build_runtime(
-                self._session_config(mcp_servers),
+                config,
                 cwd,
                 session=session,
                 store=store,
@@ -360,6 +657,8 @@ class LecodeAcpAgent:
 
         runtime.ctx.approval_callback = approve
         runtime.ctx.question_callback = ask
+        live.usage = _Usage.of(store, session)
+        self._watch_workers(live)
         self._sessions[live.id] = live
         try:
             if self._attach_mcp:
@@ -392,6 +691,10 @@ class LecodeAcpAgent:
         ctx.permission_checker = checker
 
     async def _close(self, live: _LiveSession, *, fire_end: bool = True) -> None:
+        if live.title_task is not None:
+            live.title_task.cancel()
+            with suppress(BaseException):
+                await live.title_task
         if live.turn is not None:
             live.turn.cancel()
             with suppress(BaseException):
@@ -435,8 +738,17 @@ class LecodeAcpAgent:
                 await self._send(live.id, mapping.agent_text(f"\n\nerror: {message}\n"))
             case Retrying(attempt=attempt, error=error):
                 await self._send(live.id, mapping.agent_thought(f"retry {attempt}: {error}\n"))
-            case CompactionStarted():
-                await self._send(live.id, mapping.agent_thought("compacting context\n"))
+            case LlmResponse():
+                live.usage.input += event.input_tokens
+                live.usage.output += event.output_tokens
+                live.usage.cost += event.cost_usd
+                live.usage.incomplete |= event.usage_incomplete or not event.cost_usd_known
+                if event.completed and event.input_tokens_known:
+                    live.usage.context = event.input_tokens
+            case CompactionStarted(context_tokens=tokens):
+                await self._start_compaction(live, "auto", tokens)
+            case CompactionFinished():
+                await self._end_compaction(live)
 
     async def _request_approval(
         self, live: _LiveSession, name: str, args: dict[str, Any], reason: str
@@ -526,6 +838,22 @@ async def _protocol_streams() -> tuple[asyncio.StreamReader, asyncio.StreamWrite
         lambda: protocol, os.fdopen(proto_out, "wb", buffering=0)
     )
     return reader, asyncio.StreamWriter(transport, protocol, None, loop)
+
+
+def _known_model(catalog: Catalog, model: str) -> bool:
+    # An empty fallback catalog knows nothing: trust the saved id then.
+    if not catalog.all():
+        return True
+    try:
+        catalog.get(model)
+    except ModelNotFoundError, AmbiguousModelError:
+        return False
+    return True
+
+
+def _log_task_error(task: asyncio.Task[None]) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        log.warning("acp: session update failed: %s", task.exception())
 
 
 def _updated_at(store: SessionStore, meta: Any) -> str:
