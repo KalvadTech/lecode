@@ -13,6 +13,7 @@ BUILTIN_COMMANDS: list[tuple[str, str]] = [
     ("clear", "Clear the visible transcript"),
     ("resume", "Resume another session"),
     ("session", "Show session info"),
+    ("status", "Show context usage and session cost"),
     ("undo", "Hide the last user turn"),
     ("redo", "Restore an undone turn"),
     ("rewind", "Rewind to an earlier point"),

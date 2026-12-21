@@ -28,6 +28,37 @@ def base_prompt(config: Config, cwd: Path) -> str:
     return base
 
 
+def system_prompt_sections(
+    config: Config,
+    cwd: Path,
+    *,
+    memory_text: str | None = None,
+    extra: str | None = None,
+) -> list[tuple[str, str]]:
+    """Labeled system prompt parts: base, environment, AGENTS.md walk, memory, extras."""
+    sections = [("base", base_prompt(config, cwd).strip())]
+
+    # Anchors the working directory so models don't defensively `cd` first.
+    sections.append(
+        (
+            "environment",
+            f"## Environment\n\n"
+            f"- Working directory: {cwd} — commands already run there; do not `cd` first.",
+        )
+    )
+
+    context = agents_md.render(agents_md.collect(cwd))
+    if context:
+        sections.append(("AGENTS.md", context))
+
+    if memory_text:  # Phase 7 seam: persistent memory injection
+        sections.append(("memory", memory_text.strip()))
+    if extra:  # Phase 6 seam: skills listing
+        sections.append(("agent/skills", extra.strip()))
+
+    return sections
+
+
 def build_system_prompt(
     config: Config,
     cwd: Path,
@@ -36,21 +67,5 @@ def build_system_prompt(
     extra: str | None = None,
 ) -> str:
     """Assemble the system prompt: base + environment + AGENTS.md walk + memory + extras."""
-    sections = [base_prompt(config, cwd).strip()]
-
-    # Anchors the working directory so models don't defensively `cd` first.
-    sections.append(
-        f"## Environment\n\n"
-        f"- Working directory: {cwd} — commands already run there; do not `cd` first."
-    )
-
-    context = agents_md.render(agents_md.collect(cwd))
-    if context:
-        sections.append(context)
-
-    if memory_text:  # Phase 7 seam: persistent memory injection
-        sections.append(memory_text.strip())
-    if extra:  # Phase 6 seam: skills listing
-        sections.append(extra.strip())
-
-    return "\n\n".join(sections)
+    sections = system_prompt_sections(config, cwd, memory_text=memory_text, extra=extra)
+    return "\n\n".join(text for _, text in sections)

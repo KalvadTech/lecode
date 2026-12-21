@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from lecode.agent.prompts import build_system_prompt
+from lecode.agent.prompts import system_prompt_sections
 from lecode.agent.tools import ToolContext, ToolRegistry, core_tools
 from lecode.config.loader import lsp_off_reason
 from lecode.config.models import Config
@@ -61,6 +61,12 @@ def refresh_system_prompt(runtime: Runtime) -> str:
     turn become visible), re-renders the agent body and skills listing, then
     assigns the result to ``runtime.system_prompt`` and returns it.
     """
+    runtime.system_prompt = "\n\n".join(text for _, text in runtime_prompt_sections(runtime))
+    return runtime.system_prompt
+
+
+def runtime_prompt_sections(runtime: Runtime) -> list[tuple[str, str]]:
+    """The labeled parts :func:`refresh_system_prompt` joins, read fresh from disk."""
     extra_parts: list[str] = []
     agent = runtime.agents.get(runtime.agent_name) if runtime.agent_name else None
     if agent is not None and agent.body:
@@ -73,7 +79,7 @@ def refresh_system_prompt(runtime: Runtime) -> str:
     listing = runtime.skills.render_listing()
     if listing:
         extra_parts.append(listing)
-    runtime.system_prompt = build_system_prompt(
+    return system_prompt_sections(
         runtime.ctx.config,
         runtime.ctx.cwd,
         memory_text=memory_injection(
@@ -92,7 +98,6 @@ def refresh_system_prompt(runtime: Runtime) -> str:
         ),
         extra="\n\n".join(extra_parts) or None,
     )
-    return runtime.system_prompt
 
 
 def build_runtime(

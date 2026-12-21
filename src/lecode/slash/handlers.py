@@ -68,6 +68,7 @@ from lecode.slash.commands.sessions import (
     cmd_session,
     cmd_undo,
 )
+from lecode.slash.commands.status import cmd_status
 from lecode.slash.commands.workflow import (
     cmd_chain,
     cmd_loop,
@@ -95,6 +96,7 @@ _HANDLERS = {
     "clear": cmd_clear,
     "resume": cmd_resume,
     "session": cmd_session,
+    "status": cmd_status,
     "undo": cmd_undo,
     "redo": cmd_redo,
     "rewind": cmd_rewind,

@@ -153,6 +153,7 @@ can react precisely. Full contract: [docs/cli.md](docs/cli.md).
 - **Sessions** — always named, append-only JSONL, scoped to the folder they
   were created in (resume never crosses directories), `/new` `/resume`
   `/undo` `/redo` `/rewind` `/retry` `/compact` `/handoff` `/rename`,
+  `/status` (context use split by source, plus session cost),
   searchable picker with delete, HTML export (`/export`), secret-gist
   sharing (`/share`), re-import (`/import`). Approaching the context window,
   the runner compacts automatically (summary + recent tail; `[compaction]`
