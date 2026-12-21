@@ -11,28 +11,40 @@ from acp.schema import (
     AgentMessageChunk,
     AgentPlanUpdate,
     AgentThoughtChunk,
+    AvailableCommand,
+    AvailableCommandsUpdate,
+    ConfigOptionUpdate,
     ContentToolCallContent,
+    Cost,
+    CurrentModeUpdate,
     EmbeddedResourceContentBlock,
     FileEditToolCallContent,
     HttpMcpServer,
+    ImageContentBlock,
     McpServerStdio,
     PermissionOption,
     PlanEntry,
     ResourceContentBlock,
+    SessionConfigOptionSelect,
+    SessionConfigSelectOption,
+    SessionInfoUpdate,
     SseMcpServer,
     TextContentBlock,
     TextResourceContents,
     ToolCallLocation,
     ToolCallProgress,
     ToolCallStart,
+    UnstructuredCommandInput,
+    UsageUpdate,
     UserMessageChunk,
 )
 
 from lecode.agent.runner import ToolCall, ToolResult
-from lecode.config.models import McpServerConfig
-from lecode.multimodal import describe_content
+from lecode.config.models import McpServerConfig, ThinkingLevel
+from lecode.multimodal import MessageContent, describe_content
 from lecode.permission.checker import AllowAlways, AllowOnce, ApprovalDecision, Deny
 from lecode.permission.patterns import target_of
+from lecode.providers.types import ContentPart
 
 ToolKind = Literal[
     "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"
@@ -203,6 +215,192 @@ def plan_update(todos: Iterable[Mapping[str, Any]]) -> AgentPlanUpdate:
 
 def stop_reason(lecode_reason: str) -> StopReason:
     return "max_turn_requests" if lecode_reason == "max_turns" else "end_turn"
+
+
+def prompt_content(blocks: Sequence[Any]) -> MessageContent:
+    """The user message for ACP prompt blocks: plain text, or text plus images."""
+    text = prompt_text(blocks)
+    images = [b for b in blocks if isinstance(b, ImageContentBlock)]
+    if not images:
+        return text
+    parts: list[ContentPart] = [{"type": "text", "text": text}] if text else []
+    parts += [
+        {"type": "image_url", "image_url": {"url": f"data:{b.mime_type};base64,{b.data}"}}
+        for b in images
+    ]
+    return parts
+
+
+def parse_command(text: str) -> tuple[str, str] | None:
+    """``("name", "args")`` for a prompt that starts with ``/name``; else None."""
+    if not text.startswith("/"):
+        return None
+    name, _, args = text[1:].partition(" ")
+    if not name or "/" in name or "\n" in name:
+        return None
+    return name, args.strip()
+
+
+def commands_update(commands: Iterable[tuple[str, str, str | None]]) -> AvailableCommandsUpdate:
+    """``(name, description, input hint)`` rows as the client's ``/`` menu."""
+    return AvailableCommandsUpdate(
+        session_update="available_commands_update",
+        available_commands=[
+            AvailableCommand(
+                name=name,
+                description=description,
+                input=UnstructuredCommandInput(hint=hint) if hint else None,
+            )
+            for name, description, hint in commands
+        ],
+    )
+
+
+THINKING_LEVELS: tuple[ThinkingLevel, ...] = ("none", "low", "medium", "high")
+MODEL_OPTION = "model"
+THINKING_OPTION = "thinking"
+
+
+def config_options(
+    model: str, models: Iterable[tuple[str, str]], thinking: ThinkingLevel
+) -> list[SessionConfigOptionSelect | Any]:
+    """Model and thinking pickers; ``models`` are ``(id, name)`` pairs."""
+    choices = [SessionConfigSelectOption(value=mid, name=name) for mid, name in models]
+    if model not in {c.value for c in choices}:
+        choices.insert(0, SessionConfigSelectOption(value=model, name=model))
+    return [
+        SessionConfigOptionSelect(
+            type="select",
+            id=MODEL_OPTION,
+            name="Model",
+            category="model",
+            current_value=model,
+            options=choices,
+        ),
+        SessionConfigOptionSelect(
+            type="select",
+            id=THINKING_OPTION,
+            name="Thinking",
+            category="thought_level",
+            current_value=thinking,
+            options=[
+                SessionConfigSelectOption(value=level, name=level.title())
+                for level in THINKING_LEVELS
+            ],
+        ),
+    ]
+
+
+def mode_update(mode: str) -> CurrentModeUpdate:
+    return CurrentModeUpdate(session_update="current_mode_update", current_mode_id=mode)
+
+
+def _compaction_meta(
+    trigger: str, before: int | None, after: int | None = None, error: str | None = None
+) -> dict[str, Any]:
+    # The `_meta.contextCompaction` tool-call convention (codex-acp, claude-agent-acp):
+    # clients render it as a compaction marker, others as a plain tool call.
+    payload: dict[str, Any] = {"version": 1, "trigger": trigger}
+    if before is not None:
+        payload["preTokens"] = before
+    if after is not None:
+        payload["postTokens"] = after
+    if error is not None:
+        payload["error"] = error
+    return {"contextCompaction": payload}
+
+
+def compaction_start(call_id: str, trigger: str, before: int | None) -> ToolCallStart:
+    return ToolCallStart(
+        session_update="tool_call",
+        tool_call_id=call_id,
+        title="Compacting context",
+        kind="other",
+        status="in_progress",
+        field_meta=_compaction_meta(trigger, before),
+    )
+
+
+def compaction_done(
+    call_id: str, trigger: str, before: int | None, error: str | None = None
+) -> ToolCallProgress:
+    return ToolCallProgress(
+        session_update="tool_call_update",
+        tool_call_id=call_id,
+        status="failed" if error else "completed",
+        content=[ContentToolCallContent(type="content", content=_text(error))] if error else None,
+        field_meta=_compaction_meta(trigger, before, error=error),
+    )
+
+
+_WORKER_STATUS: dict[str, Literal["pending", "in_progress", "completed", "failed"]] = {
+    "queued": "pending",
+    "running": "in_progress",
+    "waiting": "in_progress",
+    "done": "completed",
+    "completed": "completed",
+}
+
+
+def worker_status(state: str) -> Literal["pending", "in_progress", "completed", "failed"]:
+    return _WORKER_STATUS.get(state, "failed")
+
+
+def worker_card(
+    worker: Any, *, first: bool, result_text: str | None = None
+) -> ToolCallStart | ToolCallProgress:
+    """A worker as a tool card: created on first sight, then status and result updates."""
+    call_id = f"worker-{worker.id}"
+    status = worker_status(worker.state)
+    totals = worker.usage_totals
+    raw_output = {
+        "state": worker.state,
+        "input_tokens": totals.input_tokens,
+        "output_tokens": totals.output_tokens,
+        "cost_usd": totals.cost_usd,
+    }
+    content = None
+    if result_text or worker.error:
+        content = [
+            ContentToolCallContent(type="content", content=_text(result_text or worker.error))
+        ]
+    if first:
+        title = f"@{worker.agent}" + (f": {worker.description}" if worker.description else "")
+        return ToolCallStart(
+            session_update="tool_call",
+            tool_call_id=call_id,
+            title=title if len(title) <= _TITLE_MAX else title[: _TITLE_MAX - 1] + "…",
+            kind="think",
+            status=status,
+            content=content,
+            raw_output=raw_output,
+        )
+    return ToolCallProgress(
+        session_update="tool_call_update",
+        tool_call_id=call_id,
+        status=status,
+        content=content,
+        raw_output=raw_output,
+    )
+
+
+def config_update(options: list[Any]) -> ConfigOptionUpdate:
+    return ConfigOptionUpdate(session_update="config_option_update", config_options=options)
+
+
+def usage_update(used: int, size: int, cost_usd: float | None) -> UsageUpdate:
+    return UsageUpdate(
+        session_update="usage_update",
+        used=used,
+        size=size,
+        cost=Cost(amount=cost_usd, currency="USD") if cost_usd is not None else None,
+    )
+
+
+def title_update(title: str, updated_at: str | None = None) -> SessionInfoUpdate:
+    return SessionInfoUpdate(
+        session_update="session_info_update", title=title, updated_at=updated_at
+    )
 
 
 def prompt_text(blocks: Sequence[Any]) -> str:

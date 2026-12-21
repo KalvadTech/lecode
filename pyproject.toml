@@ -59,7 +59,10 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# Plain `pytest` (not only `python -m pytest`) can import the tests package.
+pythonpath = ["."]
 markers = [
     "needs_fd: requires the fd binary on PATH",
     "needs_rg: requires the ripgrep (rg) binary on PATH",

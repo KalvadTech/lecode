@@ -1037,6 +1037,7 @@ def run_acp(
         catalog_loader=catalog,
         mode="readonly" if read_only else None,
         allowed_tools=_tool_filter(allowed_tools),
+        model_pinned=model is not None,
     )
     try:
         asyncio.run(serve(agent))
@@ -1136,6 +1137,8 @@ def run_interactive(
     session = _open_interactive_session(store, cwd, config, resume, continue_last, name)
     if isinstance(session, int):
         return session
+    if not model and session.switched_model:
+        config.llm.model = session.switched_model
 
     # One live lecode per session: refuse to attach when another process
     # holds the session lock (fail fast, before any network startup work).

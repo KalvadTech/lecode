@@ -121,6 +121,7 @@ def render_status(
     attachments: int,
     pending: int,
     usage: tuple[int, int, float, bool],
+    cost_scope: str = "session, workers included",
 ) -> str:
     rows: list[tuple[str, str, str]] = []
     for group in groups:
@@ -139,7 +140,7 @@ def render_status(
         lines.append(f"  {pending} pending /add file(s) not in context yet")
     input_tokens, output_tokens, cost_usd, incomplete = usage
     lines.append(
-        f"cost: {format_cost(cost_usd)} (session, workers included)"
+        f"cost: {format_cost(cost_usd)} ({cost_scope})"
         f" · {human_tokens(input_tokens)} in / {human_tokens(output_tokens)} out"
         + (" · incomplete" if incomplete else "")
     )

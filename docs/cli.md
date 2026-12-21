@@ -164,7 +164,8 @@ A session driven over ACP holds its lock, so `lecode -r` cannot attach to it
 while it is open (and the reverse).
 
 Supported: `session/new`, `session/load` (replays the history),
-`session/list`, `session/prompt`, `session/cancel`, `session/close`, and
+`session/list`, `session/prompt`, `session/cancel`, `session/close`,
+`session/delete` (refused while another process holds the session), and
 `session/set_mode` with the modes `yolo` and `readonly` (only `readonly` when
 started with `--safe` or a read-only config). Text, reasoning, tool
 calls (with diffs for `edit` and `write`), and `todo_write` plans stream as
@@ -173,10 +174,33 @@ session updates. Permission `ask` rules become `session/request_permission`;
 `ask_user` questions are asked one by one through the same request, with a
 "Skip" option.
 
+Each session offers two config options: `model` (the catalog, minus
+`ui.hidden_models`) and `thinking` (`none`, `low`, `medium`, `high`). A pick
+applies to that session only. A model pick is saved on the session, so
+`session/load` (and `lecode -r`) brings it back, unless lecode was started with
+`--model`.
+
+After a session opens, lecode sends its commands: `/compact`, `/mode [yolo |
+readonly]`, `/status`, and every installed skill. Skills are read again before
+each prompt, so a skill the client installs shows up without a reconnect. A
+prompt that starts with one of these names runs it (a skill sends its body plus
+any arguments); any other text that starts with `/` goes to the model
+unchanged. `/mode` sends a `current_mode_update`.
+
+Image prompts are accepted when the model takes image input, and refused with a
+message otherwise. A `usage_update` (context used, window size, session cost)
+follows each turn; it comes from running totals, not from re-reading the
+session. A new session gets a title from its first prompt, sent as a
+`session_info_update`. Compaction, automatic or `/compact`, shows as a tool
+call marked with `_meta.contextCompaction` (the convention codex-acp and
+claude-agent-acp use), and each worker shows as a tool call (`worker-<id>`)
+whose status and result follow the worker.
+
 MCP servers the client sends in `session/new` or `session/load` (stdio, HTTP,
 or SSE) are added to that session only, next to the configured ones. A
 configured server with the same name wins. Their tools go through the same
 permission checks. This is how Codeg's MCP companion reaches lecode.
 
-Not supported yet: client file system and
-terminal methods, image prompts, slash commands, and model switching.
+Not supported yet: client file system and terminal methods, audio prompts,
+and two methods the SDK still marks unstable: renaming a session from the
+client (`session/set_title`) and forking (`session/fork`).
