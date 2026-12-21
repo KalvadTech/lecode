@@ -174,9 +174,12 @@ session updates. Permission `ask` rules become `session/request_permission`;
 `ask_user` questions are asked one by one through the same request, with a
 "Skip" option.
 
-Each session offers two config options: `model` (the catalog, minus
-`ui.hidden_models`) and `thinking` (`none`, `low`, `medium`, `high`). A pick
-applies to that session only. A model pick is saved on the session, so
+Each session offers three config options: `mode` (the same modes as
+`session/set_mode`), `model` (the catalog, minus `ui.hidden_models`) and
+`thinking` (`none`, `low`, `medium`, `high`). Clients that get config options
+show the mode from the `mode` option, so every mode change (through either
+method or `/mode`) sends a `config_option_update`. A pick applies to that
+session only. A model pick is saved on the session, so
 `session/load` (and `lecode -r`) brings it back, unless lecode was started with
 `--model`.
 
