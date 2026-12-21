@@ -20,6 +20,7 @@ from acp.schema import (
     AgentPlanUpdate,
     AllowedOutcome,
     AvailableCommandsUpdate,
+    ConfigOptionUpdate,
     CurrentModeUpdate,
     DeniedOutcome,
     EmbeddedResourceContentBlock,
@@ -869,3 +870,64 @@ async def test_usage_updates_do_not_reread_the_session(
     assert calls == opened == 1
     usage = client.of(UsageUpdate)[-1]
     assert usage.used == 70 and usage.cost is not None and usage.cost.amount > 0
+
+
+def _option(options: list[Any] | None, option_id: str) -> Any:
+    return {o.id: o for o in options or []}[option_id]
+
+
+async def test_mode_is_a_config_option(env: Path) -> None:
+    async with _connect(_agent(AcpProvider([])), RecordingClient()) as conn:
+        session = await conn.new_session(cwd=str(env))
+    mode = _option(session.config_options, "mode")
+    assert mode.category == "mode" and mode.current_value == "yolo"
+    assert [o.value for o in mode.options] == ["yolo", "readonly"]
+    assert session.modes is not None and session.modes.current_mode_id == "yolo"
+
+
+async def test_mode_config_option_applies_the_mode(env: Path) -> None:
+    write = {"path": "a.txt", "content": "x"}
+    provider = AcpProvider(
+        [
+            {"tool_calls": [{"id": "c1", "name": "write", "arguments": json.dumps(write)}]},
+            {"text": "ok"},
+        ]
+    )
+    client = RecordingClient()
+    async with _connect(_agent(provider), client) as conn:
+        session = await conn.new_session(cwd=str(env))
+        response = await conn.set_config_option(
+            config_id="mode", session_id=session.session_id, value="readonly"
+        )
+        with pytest.raises(RequestError):
+            await conn.set_config_option(
+                config_id="mode", session_id=session.session_id, value="root"
+            )
+        await conn.prompt(session_id=session.session_id, prompt=_prompt("write"))
+        await _settle()
+    assert _option(response.config_options, "mode").current_value == "readonly"
+    assert not (env / "a.txt").exists()
+
+
+async def test_readonly_start_offers_only_readonly_in_the_option(env: Path) -> None:
+    async with _connect(_agent(AcpProvider([]), mode="readonly"), RecordingClient()) as conn:
+        session = await conn.new_session(cwd=str(env))
+        with pytest.raises(RequestError):
+            await conn.set_config_option(
+                config_id="mode", session_id=session.session_id, value="yolo"
+            )
+    mode = _option(session.config_options, "mode")
+    assert [o.value for o in mode.options] == ["readonly"]
+
+
+async def test_mode_changes_keep_the_option_in_step(env: Path) -> None:
+    client = RecordingClient()
+    async with _connect(_agent(AcpProvider([])), client) as conn:
+        session = await conn.new_session(cwd=str(env))
+        await conn.set_session_mode(session_id=session.session_id, mode_id="readonly")
+        await conn.prompt(session_id=session.session_id, prompt=_prompt("/mode yolo"))
+        await _settle()
+    updates = [
+        _option(u.config_options, "mode").current_value for u in client.of(ConfigOptionUpdate)
+    ]
+    assert updates == ["readonly", "yolo"]

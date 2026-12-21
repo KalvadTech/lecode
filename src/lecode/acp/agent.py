@@ -302,17 +302,21 @@ class LecodeAcpAgent:
         self, session_id: str, mode_id: str, **_: Any
     ) -> SetSessionModeResponse:
         live = self._live(session_id)
-        mode = _MODE_IDS.get(mode_id)
-        if mode is None or mode not in self._allowed_modes():
+        if not self._set_mode(live, mode_id):
             raise RequestError.invalid_params({"message": f"mode not available: {mode_id}"})
-        live.mode = mode
-        self._apply_mode(live)
+        # The client tracks the mode in the `mode` config option too.
+        await self._send(live.id, mapping.config_update(self._options(live)))
         return SetSessionModeResponse()
 
     async def set_config_option(
         self, config_id: str, session_id: str, value: str | bool, **_: Any
     ) -> SetSessionConfigOptionResponse:
         live = self._live(session_id)
+        if config_id == mapping.MODE_OPTION:
+            # Like session/set_mode, a mode switch is allowed mid-turn.
+            if not isinstance(value, str) or not self._set_mode(live, value):
+                raise RequestError.invalid_params({"message": f"mode not available: {value}"})
+            return SetSessionConfigOptionResponse(config_options=self._options(live))
         if live.turn is not None and not live.turn.done():
             raise RequestError.invalid_request({"message": "a turn is running"})
         if config_id == mapping.MODEL_OPTION and isinstance(value, str):
@@ -420,7 +424,11 @@ class LecodeAcpAgent:
             for m in catalog.all()
             if not any(m.id == h or m.id.startswith(h) for h in hidden)
         ]
-        return mapping.config_options(live.runner.model, models, live.config.llm.thinking)
+        allowed = self._allowed_modes()
+        modes = [(m.id, m.name, m.description) for m in MODES if m.id in allowed]
+        return mapping.config_options(
+            live.mode, modes, live.runner.model, models, live.config.llm.thinking
+        )
 
     def _commands(self, live: _LiveSession) -> list[tuple[str, str, str | None]]:
         # Every skill is a command, as in Claude Code: clients install plain skills.
@@ -553,13 +561,19 @@ class LecodeAcpAgent:
     async def _mode_command(self, live: _LiveSession, args: str) -> str:
         if not args:
             return f"mode: {live.mode} (available: {', '.join(sorted(self._allowed_modes()))})"
-        mode = _MODE_IDS.get(args)
-        if mode is None or mode not in self._allowed_modes():
+        if not self._set_mode(live, args):
             return f"mode not available: {args}"
+        await self._send(live.id, mapping.mode_update(live.mode))
+        await self._send(live.id, mapping.config_update(self._options(live)))
+        return f"mode: {live.mode}"
+
+    def _set_mode(self, live: _LiveSession, mode_id: str) -> bool:
+        mode = _MODE_IDS.get(mode_id)
+        if mode is None or mode not in self._allowed_modes():
+            return False
         live.mode = mode
         self._apply_mode(live)
-        await self._send(live.id, mapping.mode_update(mode))
-        return f"mode: {mode}"
+        return True
 
     def _status_text(self, live: _LiveSession) -> str:
         stats = session_stats(live.store, live.session)
