@@ -30,6 +30,12 @@ async def test_model_switch_updates_everywhere(tmp_path, monkeypatch):
     assert "model: anthropic/claude-sonnet-4" in out.getvalue()
 
 
+async def test_model_switch_is_saved_on_the_session(tmp_path, monkeypatch):
+    app, _, _ = make_app(tmp_path, monkeypatch, [])
+    await app.handle_command("/model openai/gpt-4o")
+    assert app.store.open(app.session.id).switched_model == "openai/gpt-4o"
+
+
 async def test_model_switch_updates_context_window(tmp_path, monkeypatch):
     app, _, _ = make_app(tmp_path, monkeypatch, [])
     # default model: deepseek/deepseek-v4-flash (1.0M window in the catalog)

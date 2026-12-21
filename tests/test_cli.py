@@ -193,3 +193,31 @@ def test_safe_refuses_to_create_a_worktree(tmp_path, monkeypatch, mode):
     assert result.exit_code == EXIT_STARTUP, result.output
     assert "--worktree is refused under --safe" in result.output
     assert git_sync(tmp_path, "worktree", "list") == worktrees
+
+
+@pytest.mark.parametrize(("flag", "expected"), [([], "openai/gpt-4o"), (["--model", "x/y"], "x/y")])
+def test_resume_restores_a_picked_model_unless_flagged(flag, expected, tmp_path, monkeypatch):
+    from lecode.auth import AuthError
+    from lecode.session.storage import SessionStore
+
+    monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("LECODE_SKILLS_DIR", str(tmp_path / "skills"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("lecode.cli.check_dependencies", lambda: None)
+    config_path = tmp_path / "cfg" / "config.toml"
+    config_path.parent.mkdir()
+    config_path.write_text("schema_version = 2\n")
+    store = SessionStore()
+    store.set_model(store.create("picked", tmp_path), "openai/gpt-4o")
+    store.create("plain", tmp_path)
+    captured = []
+
+    def build_provider(config, api_key=None):
+        captured.append(config.llm.model)
+        raise AuthError("stopped before network startup")
+
+    monkeypatch.setattr("lecode.cli.build_provider", build_provider)
+    runner.invoke(app, ["--resume", "picked", *flag])
+    runner.invoke(app, ["--resume", "plain"])
+    assert captured[0] == expected
+    assert captured[1] != "openai/gpt-4o"

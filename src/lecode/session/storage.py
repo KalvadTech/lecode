@@ -162,15 +162,25 @@ def _next_seq(records: list[Record]) -> int:
     )
 
 
-def _latest_rename_name(records: list[Record]) -> str | None:
+def _latest_event_value(records: list[Record], kind: str, key: str) -> str | None:
     for record in reversed(records):
         if (
             isinstance(record, EventRecord)
-            and record.kind == "rename"
-            and (name := record.data.get("name"))
+            and record.kind == kind
+            and (value := record.data.get(key))
         ):
-            return str(name)
+            return str(value)
     return None
+
+
+def _apply_meta_events(meta: MetaRecord, records: list[Record]) -> MetaRecord:
+    """The meta record with the latest rename and model switch applied."""
+    update: dict[str, str] = {}
+    if (name := _latest_event_value(records, "rename", "name")) is not None:
+        update["name"] = name
+    if (model := _latest_event_value(records, "model", "model")) is not None:
+        update["model"] = model
+    return meta.model_copy(update=update) if update else meta
 
 
 @dataclass
@@ -182,6 +192,8 @@ class Session:
     next_seq: int = 1
     #: Transient: this process may title an auto-named session from its first message.
     auto_title: bool = False
+    #: The model last picked in this session (``/model``, ACP), if any; resume restores it.
+    switched_model: str | None = None
 
     @property
     def id(self) -> str:
@@ -293,7 +305,7 @@ class SessionStore:
         if not path.is_file():
             raise SessionNotFoundError(session_id)
         meta: MetaRecord | None = None
-        new_name = None
+        new_name = new_model = None
         max_seq: int | None = None
         for record in self._iter_records_at(path):
             if isinstance(record, MetaRecord):
@@ -303,11 +315,20 @@ class SessionStore:
                 max_seq = record.seq if max_seq is None else max(max_seq, record.seq)
                 if isinstance(record, EventRecord) and record.kind == "rename":
                     new_name = record.data.get("name")
+                elif isinstance(record, EventRecord) and record.kind == "model":
+                    new_model = record.data.get("model")
         if meta is None:
             raise SessionNotFoundError(f"{session_id} (no meta record)")
         if new_name:
             meta = meta.model_copy(update={"name": str(new_name)})
-        return Session(meta=meta, path=path, next_seq=1 + (max_seq if max_seq is not None else 0))
+        if new_model:
+            meta = meta.model_copy(update={"model": str(new_model)})
+        return Session(
+            meta=meta,
+            path=path,
+            next_seq=1 + (max_seq if max_seq is not None else 0),
+            switched_model=str(new_model) if new_model else None,
+        )
 
     def acquire_lock(self, session: Session) -> SessionLock | None:
         """Lock the session against a second live lecode process.
@@ -459,6 +480,15 @@ class SessionStore:
         """Append a rename event and update the live handle's name."""
         record = self.append_event(session, "rename", {"name": name})
         session.meta.name = name
+        return record
+
+    def set_model(self, session: Session, model: str) -> EventRecord | None:
+        """Record a model switch so a resume picks it up; no-op when unchanged."""
+        if session.meta.model == model:
+            return None
+        record = self.append_event(session, "model", {"model": model})
+        session.meta.model = model
+        session.switched_model = model
         return record
 
     def append_tombstone(self, session: Session, up_to_seq: int) -> TombstoneRecord:
@@ -619,10 +649,7 @@ class SessionStore:
             records = self._read_records_at(path)
             if not records or not isinstance(records[0], MetaRecord):
                 continue
-            meta = records[0]
-            if (renamed := _latest_rename_name(records)) is not None:
-                meta = meta.model_copy(update={"name": renamed})
-            metas.append(meta)
+            metas.append(_apply_meta_events(records[0], records))
         if cwd is not None:
             wanted = str(cwd)
             metas = [m for m in metas if m.cwd == wanted]

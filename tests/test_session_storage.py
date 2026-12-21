@@ -313,6 +313,18 @@ def test_list_sessions_uses_latest_rename(store, session):
     assert metas[0].id == session.id
 
 
+def test_set_model_is_replayed_on_open_and_list(store, session):
+    assert store.open(session.id).switched_model is None
+    store.set_model(session, "openai/gpt-4o")
+    assert store.set_model(session, "openai/gpt-4o") is None
+    reopened = store.open(session.id)
+    assert reopened.meta.model == "openai/gpt-4o"
+    assert reopened.switched_model == "openai/gpt-4o"
+    assert [m.model for m in store.list_sessions()] == ["openai/gpt-4o"]
+    kinds = [r.kind for r in store.read_records(reopened) if isinstance(r, EventRecord)]
+    assert kinds.count("model") == 1
+
+
 def test_resolve_uses_renamed_name(store, session):
     store.append_event(session, "rename", {"name": "final-name"})
     assert store.resolve("final-name").id == session.id
