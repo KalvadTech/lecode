@@ -407,6 +407,11 @@ class TuiApp:
         return self._runner
 
     @property
+    def history(self) -> list[ChatMessage]:
+        """The messages sent to the model, system prompt first (read only)."""
+        return list(self._history)
+
+    @property
     def status(self) -> StatusState:
         """The statusline state (mutate fields, then :meth:`refresh`)."""
         return self._status
