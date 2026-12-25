@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from lecode.providers.reasoning import reasoning_text, without_reasoning
+from lecode.session.model import MessageRecord, parse_record
 from lecode.session.stats import session_stats
 
 if TYPE_CHECKING:
@@ -78,8 +80,7 @@ def _render_message(message: dict[str, Any]) -> str:
     role = str(message.get("role", "unknown"))
     text, attachments = _text_and_attachments(message.get("content"))
     blocks: list[str] = []
-    if message.get("reasoning"):
-        thinking = html.escape(str(message["reasoning"]))
+    if thinking := html.escape(reasoning_text(message)):
         blocks.append(
             f'<details class="thinking"><summary>thinking</summary><div>{thinking}</div></details>'
         )
@@ -169,6 +170,19 @@ def export_markdown(session: Session, store: SessionStore) -> str:
     return "\n".join(lines)
 
 
+def _shareable_jsonl(path: Path) -> str:
+    """The raw session without the model's reasoning, which may be signed or encrypted."""
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
+        record = parse_record(line)
+        if isinstance(record, MessageRecord):
+            stripped = record.model_copy(update={"message": without_reasoning(record.message)})
+            if stripped != record:
+                line = stripped.model_dump_json() + "\n"
+        lines.append(line)
+    return "".join(lines)
+
+
 async def share_gist(session: Session, store: SessionStore, gh_token: str | None = None) -> str:
     """Create a secret gist with the raw JSONL + a markdown summary.
 
@@ -182,7 +196,7 @@ async def share_gist(session: Session, store: SessionStore, gh_token: str | None
         "description": f"lecode session: {session.name}",
         "public": False,
         "files": {
-            f"{name}.jsonl": {"content": session.path.read_text(encoding="utf-8")},
+            f"{name}.jsonl": {"content": _shareable_jsonl(session.path)},
             f"{name}.md": {"content": export_markdown(session, store)},
         },
     }

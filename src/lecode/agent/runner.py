@@ -35,12 +35,14 @@ from lecode.hooks import STOP
 from lecode.providers.budget import BudgetedProvider, CostLimitError
 from lecode.providers.catalog import AmbiguousModelError, Catalog, ModelNotFoundError
 from lecode.providers.openai_compat import ProviderError
+from lecode.providers.reasoning import merge_reasoning_details, outgoing_messages, without_reasoning
 from lecode.providers.retry import retry_async
 from lecode.providers.types import (
     ChatMessage,
     ChatProvider,
     CompletedMessage,
     ReasoningDelta,
+    ReasoningDetails,
     StreamEvent,
     TokenDelta,
     ToolCallDelta,
@@ -206,7 +208,7 @@ def _prompt_chars(history: Sequence[Mapping[str, Any]]) -> int:
     return total
 
 
-#: System nudge injected when a turn comes back with no text and no tool calls.
+#: User nudge appended when a turn comes back with no text and no tool calls.
 EMPTY_NUDGE = (
     "Your last response was empty. Reply to the user now — either with a text "
     "answer or with tool calls."
@@ -217,6 +219,14 @@ CONTINUE_PROMPT = "Please continue."
 
 #: How many empty-turn nudges before giving up with stop_reason "empty".
 EMPTY_NUDGE_LIMIT = 3
+
+
+#: Consecutive refusals after which an endpoint is taken not to accept reasoning at all.
+REASONING_REFUSAL_LIMIT = 2
+
+
+class _RequestRejected(Exception):
+    """The provider refused a request carrying reasoning before generating anything."""
 
 
 class ContextPaused(Exception):
@@ -338,6 +348,11 @@ class AgentRunner:
         self._partial: CompletedMessage | None = None
         self._bytes_per_token = 3.0
         self._calibration_model = self.model
+        #: Reasoning (by key) the provider refused; the history keeps it, requests omit it.
+        self._rejected_reasoning: set[str] = set()
+        #: Refusals since the provider last accepted reasoning, and the model they are about.
+        self._reasoning_refusals = 0
+        self._reasoning_refusal_model = self.model
         # Subagent seam: child runners reach the provider through ctx.
         self.ctx.extras["provider"] = provider
         self._seen_generation = self.memory_generation()
@@ -394,6 +409,8 @@ class AgentRunner:
     ) -> list[ChatMessage]:
         """Copy ``messages``, publish them, and fold in work finished between runs."""
         history = list(cast(Sequence[ChatMessage], messages))
+        if self.store is not None and self.session is not None:
+            self._rejected_reasoning |= self.store.rejected_reasoning(self.session)
         if self._refresh_prompt is not None and self.store is not None and self.session is not None:
             replay = self.store.load_for_model(self.session)
             if replay and replay[0].get("role") == "system" and history[:1] == replay[:1]:
@@ -454,7 +471,9 @@ class AgentRunner:
     ) -> bool:
         """Compact until the request fits; ``False`` (after an error event) if it cannot."""
         window, headroom = context_limits(self.model, self.config, self._catalog)
-        estimated = estimate_request(history, specs, bytes_per_token=self._bytes_per_token)
+        estimated = estimate_request(
+            self._outgoing(history), specs, bytes_per_token=self._bytes_per_token
+        )
         while await self._maybe_compact(
             history,
             on_event,
@@ -462,7 +481,9 @@ class AgentRunner:
             state.turns,
             lambda usage: self._record_memory_usage(state, usage),
         ):
-            updated = estimate_request(history, specs, bytes_per_token=self._bytes_per_token)
+            updated = estimate_request(
+                self._outgoing(history), specs, bytes_per_token=self._bytes_per_token
+            )
             if updated >= estimated:
                 estimated = updated
                 break
@@ -529,7 +550,7 @@ class AgentRunner:
         if call_usage.input_tokens:
             self._bytes_per_token = min(
                 self._bytes_per_token,
-                request_size(history, specs) / call_usage.input_tokens,
+                request_size(self._outgoing(history), specs) / call_usage.input_tokens,
             )
         self._check_generation()
         if (
@@ -583,7 +604,7 @@ class AgentRunner:
             if state.empty_retries > EMPTY_NUDGE_LIMIT:
                 state.stop_reason = "empty"
                 return False
-            history.append({"role": "system", "content": EMPTY_NUDGE})
+            history.append({"role": "user", "content": EMPTY_NUDGE})
             return True
 
         state.empty_retries = 0
@@ -786,6 +807,24 @@ class AgentRunner:
             else:
                 history.insert(0, prompt)
 
+    def _replay(self, history: list[ChatMessage]) -> tuple[list[ChatMessage], list[str]]:
+        """The history as the provider should see it, and the reasoning it carries."""
+        if self._reasoning_refusal_model != self.model:
+            self._reasoning_refusal_model = self.model
+            self._reasoning_refusals = 0
+        if self._reasoning_refusals >= REASONING_REFUSAL_LIMIT:
+            return [cast(ChatMessage, without_reasoning(m)) for m in history], []
+        return outgoing_messages(history, self.model, self._rejected_reasoning)
+
+    def _outgoing(self, history: list[ChatMessage]) -> list[ChatMessage]:
+        return self._replay(history)[0]
+
+    def _reject_reasoning(self, keys: list[str]) -> None:
+        self._reasoning_refusals += 1
+        self._rejected_reasoning.update(keys)
+        if self.store is not None and self.session is not None:
+            self.store.reject_reasoning(self.session, keys)
+
     async def _stream_turn(
         self, history: list[ChatMessage], on_event: OnEvent | None, source_version: tuple | None
     ) -> CompletedMessage:
@@ -795,10 +834,11 @@ class AgentRunner:
         async def invoke() -> CompletedMessage:
             self._check_generation()
             self._refresh_system(history)
+            messages, reasoning_keys = self._replay(history)
             tools = self.registry.openai_tool_specs() or None
             window, headroom = context_limits(self.model, self.config, self._catalog)
             if (
-                estimate_request(history, tools, bytes_per_token=self._bytes_per_token) + headroom
+                estimate_request(messages, tools, bytes_per_token=self._bytes_per_token) + headroom
                 > window
             ):
                 raise ContextPaused("Refreshed context exceeds the current model budget; paused.")
@@ -814,14 +854,34 @@ class AgentRunner:
                 raise ContextPaused(
                     "Session changed before provider request; paused. Reload the session."
                 )
-            stream = self.provider.stream_chat(
-                history,
-                model=self.model,
-                tools=tools,
-                reasoning_effort=reasoning_effort,
-                max_tokens=headroom,
-            )
-            return await self._collect(stream, on_event)
+
+            def stream(outgoing: list[ChatMessage]) -> AsyncIterator[StreamEvent]:
+                return self.provider.stream_chat(
+                    outgoing,
+                    model=self.model,
+                    tools=tools,
+                    reasoning_effort=reasoning_effort,
+                    max_tokens=headroom,
+                )
+
+            if not reasoning_keys:
+                return await self._collect(stream(messages), on_event)
+            try:
+                completed = await self._collect(stream(messages), on_event, may_reject=True)
+            except _RequestRejected as refusal:
+                await self._emit(
+                    on_event,
+                    Retrying(
+                        attempt=1, error=f"resending without earlier reasoning: {refusal}", delay=0
+                    ),
+                )
+            else:
+                self._reasoning_refusals = 0
+                return completed
+            plain = [cast(ChatMessage, without_reasoning(m)) for m in messages]
+            completed = await self._collect(stream(plain), on_event)
+            self._reject_reasoning(reasoning_keys)
+            return completed
 
         def on_retry(attempt: int, error: ProviderError, delay: float) -> Any:
             return self._emit(on_event, Retrying(attempt=attempt, error=str(error), delay=delay))
@@ -834,22 +894,36 @@ class AgentRunner:
             raise
 
     async def _collect(
-        self, stream: AsyncIterator[StreamEvent], on_event: OnEvent | None
+        self,
+        stream: AsyncIterator[StreamEvent],
+        on_event: OnEvent | None,
+        *,
+        may_reject: bool = False,
     ) -> CompletedMessage:
-        """Assemble one turn, forwarding deltas to ``on_event`` as they stream."""
+        """Assemble one turn, forwarding deltas to ``on_event`` as they stream.
+
+        With ``may_reject``, a request refused before any output raises
+        :class:`_RequestRejected` for the caller to resend; it is not an error yet.
+        """
         text_parts: list[str] = []
-        reasoning_parts: list[str] = []
+        model = self.model
+        reasoning_parts: list[ReasoningDelta] = []
+        details: list[dict[str, Any]] = []
+        started = False
         calls: dict[int, dict[str, str]] = {}
         usage: dict[str, Any] | None = None
         finish_reason: str | None = None
         try:
             async for event in stream:
+                started = True
                 if isinstance(event, TokenDelta):
                     text_parts.append(event.text)
                     await self._emit(on_event, Token(text=event.text))
                 elif isinstance(event, ReasoningDelta):
-                    reasoning_parts.append(event.text)
+                    reasoning_parts.append(event)
                     await self._emit(on_event, Reasoning(text=event.text))
+                elif isinstance(event, ReasoningDetails):
+                    details.extend(event.fragments)
                 elif isinstance(event, ToolCallDelta):
                     call = calls.setdefault(event.index, {"id": "", "name": "", "arguments": ""})
                     call["id"] += event.id
@@ -860,7 +934,16 @@ class AgentRunner:
                 elif isinstance(event, StreamDone):
                     finish_reason = event.finish_reason
         except (asyncio.CancelledError, ProviderError) as error:
-            self._partial = self._assemble(text_parts, reasoning_parts, calls, usage, None)
+            if (
+                may_reject
+                and not started
+                and isinstance(error, ProviderError)
+                and error.request_rejected
+            ):
+                raise _RequestRejected(str(error)) from error
+            self._partial = self._assemble(
+                text_parts, reasoning_parts, details, calls, usage, None, model
+            )
             call_usage = self._usage_cost(self.model, usage)
             availability = _usage_availability(usage, call_usage.cost_known)
             if (
@@ -899,15 +982,19 @@ class AgentRunner:
             )
             raise
         self._partial = None
-        return self._assemble(text_parts, reasoning_parts, calls, usage, finish_reason)
+        return self._assemble(
+            text_parts, reasoning_parts, details, calls, usage, finish_reason, model
+        )
 
     @staticmethod
     def _assemble(
         text_parts: list[str],
-        reasoning_parts: list[str],
+        reasoning_parts: list[ReasoningDelta],
+        details: list[dict[str, Any]],
         calls: dict[int, dict[str, str]],
         usage: dict[str, Any] | None,
         finish_reason: str | None,
+        model: str,
     ) -> CompletedMessage:
         tool_calls: list[ToolCallDict] = [
             {
@@ -919,7 +1006,10 @@ class AgentRunner:
         ]
         return CompletedMessage(
             content="".join(text_parts),
-            reasoning="".join(reasoning_parts) or None,
+            reasoning="".join(part.text for part in reasoning_parts) or None,
+            reasoning_field=reasoning_parts[-1].field if reasoning_parts else "reasoning",
+            reasoning_details=merge_reasoning_details(details),
+            model=model,
             tool_calls=tool_calls,
             finish_reason=finish_reason,
             usage=usage,

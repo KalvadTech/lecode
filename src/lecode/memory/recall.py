@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from lecode.memory.facts import Fact, FactStore
+from lecode.providers.reasoning import without_reasoning
 from lecode.session.model import EventRecord
 from lecode.session.storage import SessionStore, SourceRef
 
@@ -238,7 +239,7 @@ class RecallContext:
             data["source"] = {"seqs": snapshot.ref.seqs, "digest": snapshot.ref.digest}
             source_text = json.dumps(
                 [
-                    {"seq": seq, "message": _safe_message(message)}
+                    {"seq": seq, "message": _safe_message(without_reasoning(message))}
                     for seq, message in zip(snapshot.ref.seqs, snapshot.messages, strict=True)
                 ],
                 ensure_ascii=True,

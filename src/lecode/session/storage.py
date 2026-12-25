@@ -30,6 +30,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from lecode.providers.reasoning import without_reasoning
 from lecode.providers.types import ChatMessage
 from lecode.session.model import (
     EventRecord,
@@ -52,6 +53,9 @@ AGENT_RUN_RESULT_CAP = 2000
 AGENT_RUN_ARGS_CAP = 500
 AGENT_RUN_MAX_TOOLS = 100
 _TRUNCATED_MARK = "… (truncated)"
+
+#: Event listing the reasoning (by key) an endpoint refused to take back.
+REASONING_REJECTED = "reasoning_rejected"
 
 
 def _clip_activity(text: str, cap: int) -> tuple[str, bool]:
@@ -543,7 +547,7 @@ class SessionStore:
                         return SourceSnapshot("stale")
                     if isinstance(record, MessageRecord):
                         if start_seq <= record.seq <= end_seq:
-                            exact.append(raw)
+                            exact.append({**raw, "message": without_reasoning(record.message)})
                         else:
                             # Visibility needs metadata, not unrelated message payloads.
                             record.message = {}
@@ -915,8 +919,8 @@ class SessionStore:
                 for line in source:
                     record = parse_record(line.decode("utf-8"))
                     if isinstance(record, EventRecord):
-                        if record.kind == "provider_usage":
-                            continue  # Billing metadata cannot change the model's context.
+                        if record.kind in {"provider_usage", REASONING_REJECTED}:
+                            continue  # Request bookkeeping cannot change the conversation.
                         if not include_derivations and record.kind in {"compact", "memory_usage"}:
                             continue
                         if not include_worker_events and record.kind in {
@@ -1104,6 +1108,17 @@ class SessionStore:
             message = {key: value for key, value in r.message.items() if key != "incomplete"}
             out.append(cast(ChatMessage, message))
         return out
+
+    # -- reasoning replay ------------------------------------------------------
+
+    def reject_reasoning(self, session: Session, keys: Sequence[str]) -> EventRecord:
+        """Record reasoning the provider refused, so a resume does not send it again."""
+        return self.append_event(session, REASONING_REJECTED, {"keys": list(keys)})
+
+    def rejected_reasoning(self, session: Session) -> set[str]:
+        return {
+            key for data in self.load_events(session, REASONING_REJECTED) for key in data["keys"]
+        }
 
     # -- permission grants ----------------------------------------------------
 

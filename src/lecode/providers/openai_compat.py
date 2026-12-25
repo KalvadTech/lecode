@@ -18,6 +18,7 @@ from lecode.providers.types import (
     CompletedMessage,
     Done,
     ReasoningDelta,
+    ReasoningDetails,
     StreamEvent,
     TokenDelta,
     ToolCallDelta,
@@ -27,6 +28,9 @@ from lecode.providers.types import (
 
 #: HTTP statuses that justify an automatic retry.
 RETRYABLE_STATUSES = frozenset({408, 409, 429, 500, 502, 503, 504})
+
+#: HTTP statuses that refuse the request body itself; nothing was generated or billed.
+REJECTED_STATUSES = frozenset({400, 422})
 
 # Known structured codes. Never infer a failure category from message text.
 _SYMBOLIC_STATUSES = {
@@ -85,6 +89,10 @@ class ProviderError(Exception):
         if self.category is None and status is None and retryable:
             self.category = "upstream"
         self.retryable = retryable and self.category != "budget"
+
+    @property
+    def request_rejected(self) -> bool:
+        return self.status in REJECTED_STATUSES
 
 
 def _provider_error(
@@ -299,7 +307,15 @@ class ChatClient:
                             if content:
                                 yield TokenDelta(text=content)
                             if reasoning:
-                                yield ReasoningDelta(text=reasoning)
+                                yield ReasoningDelta(
+                                    text=reasoning,
+                                    field="reasoning_content" if reasoning_content else "reasoning",
+                                )
+                            details = delta.get("reasoning_details")
+                            if isinstance(details, list):
+                                fragments = [d for d in details if isinstance(d, dict)]
+                                if fragments:
+                                    yield ReasoningDetails(fragments=fragments)
                             tool_calls = delta.get("tool_calls")
                             if tool_calls is not None and not isinstance(tool_calls, list):
                                 raise TypeError("stream tool calls must be a list")
