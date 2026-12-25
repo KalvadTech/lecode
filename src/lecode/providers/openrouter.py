@@ -2,8 +2,8 @@
 
 Adds the app-identity headers, maps the live ``/models`` catalog into
 :class:`~lecode.providers.catalog.ModelInfo` entries, and builds ``provider``
-routing hints for ``extra_body`` pass-through. Prompt caching needs no code
-here: message ``cache_control`` fields are serialized untouched by the client.
+routing hints for ``extra_body`` pass-through. Most models cache prompts on
+their own; Claude only does when asked, see :func:`prompt_cache_body`.
 """
 
 from __future__ import annotations
@@ -11,7 +11,15 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from lecode.providers.catalog import Modalities, ModelInfo, Pricing
+from lecode.config.models import LlmConfig
+from lecode.providers.catalog import (
+    AmbiguousModelError,
+    Catalog,
+    Modalities,
+    ModelInfo,
+    ModelNotFoundError,
+    Pricing,
+)
 from lecode.providers.openai_compat import ChatClient
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -93,6 +101,8 @@ def map_remote_model(item: dict[str, Any]) -> ModelInfo | None:
             prompt=prompt_price or 0.0,
             completion=completion_price or 0.0,
             known=prompt_price is not None and completion_price is not None,
+            cache_read=_per_million(pricing, "input_cache_read"),
+            cache_write=_per_million(pricing, "input_cache_write"),
         ),
         modalities=Modalities(
             input=list(architecture.get("input_modalities") or ["text"]),
@@ -112,6 +122,32 @@ async def fetch_remote_catalog(client: ChatClient) -> list[ModelInfo]:
         if mapped is not None:
             entries.append(mapped)
     return entries
+
+
+def _lists_cache_write_price(model: str, catalog: Catalog | None) -> bool:
+    if catalog is None:
+        return False
+    try:
+        return catalog.get(model).pricing.cache_write is not None
+    except ModelNotFoundError, AmbiguousModelError:
+        return False
+
+
+def prompt_cache_body(model: str, llm: LlmConfig, catalog: Catalog | None) -> dict[str, Any] | None:
+    """Top-level ``cache_control`` for a Claude conversation, for ``extra_body``.
+
+    The provider then caches up to the last message and moves that point along as
+    the conversation grows. Other OpenAI-compatible endpoints may reject the
+    field, so it goes only to OpenRouter itself and to endpoints whose
+    ``/models`` lists a cache write price for the model.
+    """
+    if "claude" not in model.lower():
+        return None
+    base_url = (llm.base_url or OPENROUTER_BASE_URL).rstrip("/")
+    is_openrouter = llm.provider == "openrouter" and base_url == OPENROUTER_BASE_URL
+    if not is_openrouter and not _lists_cache_write_price(model, catalog):
+        return None
+    return {"cache_control": {"type": "ephemeral"}}
 
 
 def routing_extra_body(

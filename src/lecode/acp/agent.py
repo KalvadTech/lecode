@@ -592,6 +592,7 @@ class LecodeAcpAgent:
             pending=0,
             usage=(stats.input_tokens, stats.output_tokens, stats.cost_usd, stats.usage_incomplete),
             cost_scope="session",
+            cached=(stats.conversation_cached_tokens, stats.conversation_input_tokens),
         )
 
     async def _load_catalog(self) -> Catalog:

@@ -60,6 +60,26 @@ default context window and unknown pricing. Missing or invalid prices are
 distinct from explicit zero prices. Headless `--max-cost` rejects unknown
 prices before admitting any request for that model.
 
+### Prompt caching
+
+Most models cache repeated prompts on their own. Claude does so only when the
+request asks for it, so lecode sends a top-level
+`cache_control: {"type": "ephemeral"}` (5-minute lifetime) with every
+conversation request for a Claude model, workers and subagents included.
+It goes to OpenRouter, and to any other endpoint whose `/models` lists an
+`input_cache_write` price for the model. Other endpoints never see the field,
+because some reject fields they do not know. One-off calls such as compaction
+summaries and session titles are not cached.
+
+A cache hit needs the start of the request to be unchanged. Writing to memory,
+editing `AGENTS.md` or activating a deferred MCP tool changes it, so the next
+request writes the cache again at the higher cache-write price; later requests
+hit it as before.
+
+When the provider does not report a cost, cached tokens are priced with the
+catalog's cache read and write prices, or at the normal input price when the
+catalog lists none. The headless summary and `/status` show the cached share.
+
 ### `[llm.system_prompt]`
 
 | field | default | meaning |

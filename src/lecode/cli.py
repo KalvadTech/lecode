@@ -30,7 +30,7 @@ from typer.core import TyperGroup, TyperOption
 
 from lecode import __version__
 from lecode.agent.builder import build_runtime, refresh_system_prompt
-from lecode.agent.runner import AgentRunner, RunResult
+from lecode.agent.runner import AgentRunner, RunResult, UsageTotals
 from lecode.agent.tools.base import ToolContext
 from lecode.auth import AuthError, resolve_api_key
 from lecode.config.loader import (
@@ -488,10 +488,20 @@ def _interrupted(runtime: Any, output: _RunOutput | None) -> int:
     return EXIT_ERROR
 
 
-def _echo_usage(input_tokens: int, output_tokens: int, cost_usd: float, incomplete: bool) -> None:
-    qualifier = "known " if incomplete else ""
+def _echo_usage(usage: UsageTotals | BudgetedProvider) -> None:
+    cached = (
+        f" ({usage.cached_tokens / usage.input_tokens:.0%} from cache)"
+        if usage.cached_tokens and usage.input_tokens
+        else ""
+    )
+    if not usage.usage_incomplete:
+        cost = f"${usage.cost_usd:.4f}"
+    elif usage.cost_usd > 0:
+        cost = f"at least ${usage.cost_usd:.4f} (some usage or prices are unknown)"
+    else:
+        cost = "unknown (the provider reported no cost and the usage or model price is missing)"
     typer.echo(
-        f"tokens: {input_tokens} in / {output_tokens} out · cost: {qualifier}${cost_usd:.4f}",
+        f"tokens: {usage.input_tokens} in{cached} / {usage.output_tokens} out · cost: {cost}",
         err=True,
     )
 
@@ -643,9 +653,7 @@ def run_headless(
             store.append_event(session, "run_stopped", {"reason": limit_reason})
             _fire_cli_hook(runtime.hooks, HOOK_STOP, reason=limit_reason)
         if budget is not None:
-            _echo_usage(
-                budget.input_tokens, budget.output_tokens, budget.cost_usd, budget.usage_incomplete
-            )
+            _echo_usage(budget)
         _signal_end(runtime, signals)
     return _headless_exit(result, budget, wt_info, _output)
 
@@ -663,11 +671,8 @@ def _headless_exit(
         typer.echo(result.final_text)
     if result.review:
         typer.echo(f"\npierre: {result.review}", err=True)
-    totals = result.usage_totals
     if budget is None:
-        _echo_usage(
-            totals.input_tokens, totals.output_tokens, totals.cost_usd, totals.usage_incomplete
-        )
+        _echo_usage(result.usage_totals)
     if wt_info is not None:
         typer.echo(_worktree_exit_note(wt_info), err=True)
     if result.stop_reason == "context_overflow":

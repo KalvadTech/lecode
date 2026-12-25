@@ -401,7 +401,7 @@ def test_headless_unknown_price_rejects_before_request(headless, monkeypatch):
     assert not provider.requests
 
 
-def test_unbudgeted_unknown_price_reports_only_known_cost(headless, monkeypatch):
+def test_unbudgeted_unknown_price_says_cost_is_unknown(headless, monkeypatch):
     _, use_script = headless
     use_script([{"text": "answer", "usage": {"input_tokens": 10, "output_tokens": 5}}])
     monkeypatch.setattr(
@@ -409,7 +409,38 @@ def test_unbudgeted_unknown_price_reports_only_known_cost(headless, monkeypatch)
     )
     result = runner.invoke(app, ["-p", "hello"])
     assert result.exit_code == EXIT_OK
-    assert "cost: known $0.0000" in result.stderr
+    assert "cost: unknown" in result.stderr
+    assert "$0" not in result.stderr
+
+
+def test_partly_known_cost_is_reported_as_a_lower_bound(headless):
+    _, use_script = headless
+    call = {"id": "c", "name": "bash", "arguments": '{"command": "true"}'}
+    use_script(
+        [
+            {
+                "tool_calls": [call],
+                "usage": {"input_tokens": 10, "output_tokens": 5, "cost_usd": 0.25},
+            },
+            {"text": "answer"},
+        ]
+    )
+    result = runner.invoke(app, ["-p", "hello"])
+    assert result.exit_code == EXIT_OK
+    assert "cost: at least $0.2500" in result.stderr
+
+
+def test_summary_shows_share_of_input_read_from_cache(headless):
+    _, use_script = headless
+    usage = {
+        "prompt_tokens": 1000,
+        "completion_tokens": 5,
+        "prompt_tokens_details": {"cached_tokens": 820},
+        "cost_usd": 0.01,
+    }
+    use_script([{"text": "answer", "usage": usage}])
+    result = runner.invoke(app, ["-p", "hello"])
+    assert "tokens: 1000 in (82% from cache) / 5 out · cost: $0.0100" in result.stderr
 
 
 def test_headless_cost_stop_counts_child_and_blocks_next_request(headless, monkeypatch):

@@ -140,7 +140,10 @@ For loops and chains, `final_text` is the last iteration or phase's answer,
 and `turns` counts completed main model calls across the run. Token and cost
 totals include recorded worker and subagent usage, compaction, memory learning,
 and review. `model` identifies the main configured model. Cost is in USD,
-using provider-reported cost when available and catalog pricing otherwise.
+using provider-reported cost when available and catalog pricing otherwise,
+including the catalog's prices for cached input. In text output the summary on
+stderr says `cost: unknown` when no price is known, and `cost: at least $…`
+when only part of the spend is.
 
 Failures also emit JSON. Known partial usage is retained as a lower bound
 with `usage_incomplete: true`; unavailable metrics are `null`. Stop reasons
