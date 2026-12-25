@@ -142,9 +142,8 @@ def render_status(
     if pending:
         lines.append(f"  {pending} pending /add file(s) not in context yet")
     input_tokens, output_tokens, cost_usd, incomplete = usage
-    cost = "unknown" if incomplete and not cost_usd else format_cost(cost_usd)
     lines.append(
-        f"cost: {cost} ({cost_scope})"
+        f"cost: {format_cost(cost_usd, incomplete=incomplete)} ({cost_scope})"
         f" · {human_tokens(input_tokens)} in / {human_tokens(output_tokens)} out"
         + (" · incomplete" if incomplete else "")
     )

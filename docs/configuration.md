@@ -66,8 +66,9 @@ Most models cache repeated prompts on their own. Claude does so only when the
 request asks for it, so lecode sends a top-level
 `cache_control: {"type": "ephemeral"}` (5-minute lifetime) with every
 conversation request for a Claude model, workers and subagents included.
-It goes to OpenRouter, and to any other endpoint whose `/models` lists an
-`input_cache_write` price for the model. Other endpoints never see the field,
+It goes to OpenRouter, and to any other endpoint whose `/models` prices the
+model in OpenRouter's format (`prompt`, `completion` and `input_cache_write`).
+Other endpoints never see the field,
 because some reject fields they do not know. One-off calls such as compaction
 summaries and session titles are not cached.
 

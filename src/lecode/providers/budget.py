@@ -53,12 +53,7 @@ class BudgetedProvider:
             or not pricing.known
             or not all(
                 math.isfinite(price) and price >= 0
-                for price in (
-                    pricing.prompt,
-                    pricing.completion,
-                    pricing.cache_read or 0.0,
-                    pricing.cache_write or 0.0,
-                )
+                for price in (pricing.prompt, pricing.completion)
             )
         ):
             self.error = CostLimitError(f"cost limit: price is unknown for model '{model}'")

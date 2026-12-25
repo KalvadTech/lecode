@@ -124,13 +124,14 @@ async def fetch_remote_catalog(client: ChatClient) -> list[ModelInfo]:
     return entries
 
 
-def _lists_cache_write_price(model: str, catalog: Catalog | None) -> bool:
+def _prices_cache_like_openrouter(model: str, catalog: Catalog | None) -> bool:
     if catalog is None:
         return False
     try:
-        return catalog.get(model).pricing.cache_write is not None
+        pricing = catalog.get(model).pricing
     except ModelNotFoundError, AmbiguousModelError:
         return False
+    return pricing.known and pricing.cache_write is not None
 
 
 def prompt_cache_body(model: str, llm: LlmConfig, catalog: Catalog | None) -> dict[str, Any] | None:
@@ -139,13 +140,13 @@ def prompt_cache_body(model: str, llm: LlmConfig, catalog: Catalog | None) -> di
     The provider then caches up to the last message and moves that point along as
     the conversation grows. Other OpenAI-compatible endpoints may reject the
     field, so it goes only to OpenRouter itself and to endpoints whose
-    ``/models`` lists a cache write price for the model.
+    ``/models`` prices the model the way OpenRouter does, cache writes included.
     """
     if "claude" not in model.lower():
         return None
     base_url = (llm.base_url or OPENROUTER_BASE_URL).rstrip("/")
     is_openrouter = llm.provider == "openrouter" and base_url == OPENROUTER_BASE_URL
-    if not is_openrouter and not _lists_cache_write_price(model, catalog):
+    if not is_openrouter and not _prices_cache_like_openrouter(model, catalog):
         return None
     return {"cache_control": {"type": "ephemeral"}}
 

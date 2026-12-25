@@ -49,12 +49,12 @@ class Pricing(BaseModel):
     ) -> float:
         """USD for one call; ``usage`` says how much of the input went through the cache."""
         read, written = cached_input_tokens(usage)
-        read = min(read, input_tokens)
-        written = min(written, input_tokens - read)
+        cache_counted_in_input = read + written <= input_tokens
+        fresh = input_tokens - read - written if cache_counted_in_input else input_tokens
         read_price = self.prompt if self.cache_read is None else self.cache_read
         write_price = self.prompt if self.cache_write is None else self.cache_write
         return (
-            (input_tokens - read - written) * self.prompt
+            fresh * self.prompt
             + read * read_price
             + written * write_price
             + output_tokens * self.completion

@@ -141,10 +141,22 @@ def test_unlisted_cache_prices_charge_the_prompt_price():
     )
 
 
-def test_cached_tokens_never_exceed_the_input():
-    usage = {"cached_tokens": 50, "cache_write_tokens": 50}
+def test_cached_tokens_reported_apart_from_the_input_are_added_to_it():
     pricing = Pricing(prompt=4, completion=20, cache_read=0.2, cache_write=5)
-    assert pricing.cost(10, 0, usage) == pytest.approx(10 * 0.2 / 1e6)
+    cost = pricing.cost(50, 0, {"cached_tokens": 10_000})
+    assert cost == pytest.approx((50 * 4 + 10_000 * 0.2) / 1e6)
+
+
+def test_marker_skips_gateways_that_price_models_in_their_own_format():
+    entry = map_remote_model(
+        {
+            "id": CLAUDE,
+            "pricing": {"input": "0.000004", "output": "0.00002", "input_cache_write": "0.000005"},
+        }
+    )
+    assert entry is not None
+    gateway = LlmConfig(base_url="https://ai-gateway.vercel.sh/v1")
+    assert prompt_cache_body(CLAUDE, gateway, Catalog([entry])) is None
 
 
 async def test_cost_limit_counts_cached_tokens_at_their_own_price():
