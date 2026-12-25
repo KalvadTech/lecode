@@ -23,6 +23,7 @@ from lecode.agent.tools.base import Tool, ToolContext, ToolResult, change_summar
 from lecode.agent.tools.read import line_anchor
 from lecode.lsp.tool import diagnostics_section
 
+_BYTE_ORDER_MARK = "\ufeff"
 _LINE_BREAK = re.compile(r"(?>\r\n|\r|\n)")
 _FINAL_LINE_BREAK = re.compile(_LINE_BREAK.pattern + r"\Z")
 
@@ -43,7 +44,9 @@ def _newline_near(content: str, position: int) -> str:
 
 def _with_newlines_of(new: str, content: str, position: int) -> str:
     """``new`` using the file's line endings, unless it spells out its own."""
-    return new if "\r" in new else new.replace("\n", _newline_near(content, position))
+    if "\r" in new or "\n" not in new:
+        return new
+    return new.replace("\n", _newline_near(content, position))
 
 
 def _without_final_break(line: str) -> str:
@@ -165,6 +168,9 @@ def _crc_replace(
         return None, "end anchor is before start anchor"
     span_start = sum(map(len, lines[: start[0] - 1]))
     span_end = sum(map(len, lines[: end[0] - 1])) + len(_without_final_break(lines[end[0] - 1]))
+    if span_start == 0 and content.startswith(_BYTE_ORDER_MARK):
+        span_start = len(_BYTE_ORDER_MARK)
+        new = new.removeprefix(_BYTE_ORDER_MARK)
     replacement = _with_newlines_of(new, content, span_start)
     return _splice(content, [(span_start, span_end)], [replacement]), None
 

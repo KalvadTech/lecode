@@ -233,6 +233,8 @@ These get past a deny rule:
 - any other way to a denied file: `sed`, `cp`, `cat < .env`, a `grep` over the
   directory that holds it, or `cat` after a `cd`, when the pattern needs the
   directory;
+- rules that name a redirect, a variable assignment, `export` or `unset`, which
+  match only the whole command;
 - another tool: a `write` rule does not cover `edit` or a `bash` redirect.
 
 A project config replaces a global rule list for the same tool, as with any

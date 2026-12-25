@@ -308,7 +308,12 @@ class PermissionChecker:
         if tool_name == "bash":
             commands = simple_commands(targets[0])
             plain = [plain_words(words) for words in commands]
-            printed = [path for words in plain for path in printed_files(words)]
+            printed = [
+                form
+                for words in plain
+                for path in printed_files(words)
+                for form in (path, os.path.expanduser(path))
+            ]
             return {
                 "bash": (*targets, *(" ".join(words) for words in [*commands, *plain])),
                 "read": tuple(form for path in printed for form in self._path_forms(path)),

@@ -706,11 +706,13 @@ def test_read_deny_rule_leaves_other_uses_alone(tool, args):
     assert checker.check(tool, args).decision == Decision.ALLOW
 
 
-def test_read_deny_rule_resolves_paths_printed_by_bash(tmp_path):
+def test_read_deny_rule_resolves_paths_printed_by_bash(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
     checker = _checker(
         {"rules": {"deny": {"read": [{"pattern": f"{tmp_path}/secrets/*"}]}}}, cwd=tmp_path
     )
     assert checker.check("bash", {"command": "cat secrets/key"}).decision == Decision.DENY
+    assert checker.check("bash", {"command": "cat ~/secrets/key"}).decision == Decision.DENY
 
 
 def test_overlay_and_ancestor_deny_rules_apply_to_each_simple_command():

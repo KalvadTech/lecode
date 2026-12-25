@@ -295,6 +295,19 @@ async def test_crc_keeps_line_endings_and_missing_final_newline(tool_ctx, tmp_pa
     assert after == b"one\r\nTWO\r\nTHREE"
 
 
+async def test_crc_edit_of_the_first_line_keeps_the_byte_order_mark(tool_ctx, tmp_path):
+    result, after = await _edit_bytes(
+        tool_ctx,
+        tmp_path,
+        b"\xef\xbb\xbfone\r\ntwo\r\n",
+        engine="crc",
+        start_anchor=line_anchor(1, "\ufeffone"),
+        new_string="ONE",
+    )
+    assert not result.is_error
+    assert after == b"\xef\xbb\xbfONE\r\ntwo\r\n"
+
+
 async def test_write_keeps_content_exactly_and_cleans_up_on_failure(tool_ctx, tmp_path):
     await _write(tool_ctx, "f.txt", "a\r\nb")
     assert (tmp_path / "f.txt").read_bytes() == b"a\r\nb"
