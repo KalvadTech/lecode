@@ -547,7 +547,8 @@ class SessionStore:
                         return SourceSnapshot("stale")
                     if isinstance(record, MessageRecord):
                         if start_seq <= record.seq <= end_seq:
-                            exact.append({**raw, "message": without_reasoning(record.message)})
+                            record.message = without_reasoning(record.message)
+                            exact.append({**raw, "message": record.message})
                         else:
                             # Visibility needs metadata, not unrelated message payloads.
                             record.message = {}

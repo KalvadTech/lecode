@@ -180,7 +180,8 @@ def _shareable_jsonl(path: Path) -> str:
                 stripped = record.model_copy(update={"message": without_reasoning(record.message)})
                 if stripped != record:
                     line = stripped.model_dump_json() + "\n"
-            lines.append(line)
+            if record is not None:
+                lines.append(line)
     return "".join(lines)
 
 

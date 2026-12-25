@@ -35,7 +35,7 @@ from lecode.hooks import STOP
 from lecode.providers.budget import BudgetedProvider, CostLimitError
 from lecode.providers.catalog import AmbiguousModelError, Catalog, ModelNotFoundError
 from lecode.providers.openai_compat import ProviderError
-from lecode.providers.reasoning import merge_reasoning_details, outgoing_messages, without_reasoning
+from lecode.providers.reasoning import merge_reasoning_details, outgoing_messages
 from lecode.providers.retry import retry_async
 from lecode.providers.types import (
     ChatMessage,
@@ -868,7 +868,9 @@ class AgentRunner:
                     delay=0,
                 ),
             )
-            plain = [cast(ChatMessage, without_reasoning(m)) for m in messages]
+            plain, _ = outgoing_messages(
+                history, self.model, self._rejected_reasoning.union(reasoning_keys)
+            )
             try:
                 completed = await self._collect(stream(plain), on_event)
             except ProviderError as error:

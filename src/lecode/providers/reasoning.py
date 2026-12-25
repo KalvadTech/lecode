@@ -21,13 +21,16 @@ REASONING_PAYLOADS = ("reasoning_details", "reasoning_content", "reasoning")
 #: Local bookkeeping: which model wrote the reasoning. Never sent.
 REASONING_MODEL = "reasoning_model"
 
+#: What a turn interrupted before any output leaves behind; there is nothing to send.
+EMPTY_REPLY = {"role": "assistant", "content": None}
+
 _STREAMED_TEXT = ("text", "summary")
 
 
 def _continues(block: Mapping[str, Any], fragment: Mapping[str, Any]) -> bool:
     if block.get("type") != fragment.get("type"):
         return False
-    if block.get("index") != fragment.get("index"):
+    if fragment.get("index") not in (None, block.get("index")):
         return False
     if block.get("id") and fragment.get("id") and block["id"] != fragment["id"]:
         return False
@@ -110,6 +113,7 @@ def outgoing_messages(
 
     Reasoning goes back to any model of the vendor that wrote it (the API ignores
     blocks a sibling model cannot read) unless its key was already ``rejected``.
+    Empty replies are left out: DeepSeek refuses turns without their reasoning.
     """
     messages: list[ChatMessage] = []
     sent: list[str] = []
@@ -123,5 +127,6 @@ def outgoing_messages(
         else:
             outgoing = {k: v for k, v in message.items() if k != REASONING_MODEL}
             sent.append(key)
-        messages.append(cast("ChatMessage", outgoing))
+        if outgoing != EMPTY_REPLY:
+            messages.append(cast("ChatMessage", outgoing))
     return messages, sent

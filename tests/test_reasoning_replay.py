@@ -86,7 +86,7 @@ def test_streamed_claude_fragments_rebuild_the_exact_block():
     fragments = [
         {"type": "reasoning.text", "text": "I sho", "format": CLAUDE_FORMAT, "index": 0},
         {"type": "reasoning.text", "text": "uld echo.", "signature": None, "index": 0},
-        {"type": "reasoning.text", "signature": "sig-ONE==", "index": 0},
+        {"type": "reasoning.text", "signature": "sig-ONE=="},
     ]
     assert merge_reasoning_details(fragments) == [SIGNED]
 
@@ -257,6 +257,19 @@ async def test_interrupted_thinking_is_not_replayed(tool_ctx, store, tmp_path):
     assert partial["content"] == "partial"
     assert partial["reasoning_details"] == [SIGNED]
     assert "reasoning" not in partial
+
+
+async def test_a_turn_cancelled_before_any_output_is_not_sent(tool_ctx, store, tmp_path):
+    session = start(store, tmp_path)
+    script = [{"interrupt": asyncio.CancelledError()}]
+    runner, _ = make_runner(tool_ctx, script, store=store, session=session)
+    with pytest.raises(asyncio.CancelledError):
+        await runner.run(store.load_for_model(session))
+    store.append_message(session, USER)
+
+    runner, provider = make_runner(tool_ctx, [{"text": "ok"}], store=store, session=session)
+    await runner.run(store.load_for_model(session))
+    assert provider.requests[0]["messages"] == [USER, USER]
 
 
 async def test_thinking_cut_off_by_the_output_limit_is_not_replayed(tool_ctx):
