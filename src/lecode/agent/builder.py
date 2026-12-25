@@ -123,7 +123,8 @@ def build_runtime(
     rule, session grant, agent overlay or mode switch can widen it, and no
     language server starts, since one can run repository code.
     ``allowed_tools`` (``--allowed-tools``) limits the registry for its whole
-    life, so tools registered later (MCP) are filtered too.
+    life, so tools registered later (MCP) are filtered too. ``[tools]`` limits
+    it the same way, and a tool needs both to permit it.
     ``agent_name`` selects a custom agent: its overlay narrows the permission
     checker and its prompt body is prepended to the system prompt (before the
     skills listing). Unknown agent names are ignored (fail-open).
@@ -196,7 +197,7 @@ def build_runtime(
 
         ctx.extras[LSP_EXTRA] = LspManager(config, Path(cwd))
         tools.append(lsp_tool())
-    registry = ToolRegistry(tools, allowed=allowed_tools)
+    registry = ToolRegistry(tools, allowed=allowed_tools, limits=config.tools)
 
     # Lifecycle hooks decorate every tool at build time (they can only narrow).
     hooks, hook_warnings = dispatcher_from_config(config, cwd, session=session)

@@ -65,8 +65,8 @@ TUTOR_TOPICS: dict[str, str] = {
     "permissions": (
         "Two modes: yolo (default, everything allowed) and readonly (read-class "
         "tools only); switch with /mode or /toggle. Rules in [permissions.rules] "
-        "allow/ask/deny are glob or regex, last match wins, deny is "
-        "unbypassable. Repeat identical calls escalate (doom-loop guard)."
+        "allow/ask/deny are glob or regex, last match wins, deny "
+        "always wins but is not a sandbox. Repeat identical calls escalate (doom-loop guard)."
     ),
     "worktrees": (
         "/worktree <name> moves the session into an isolated git worktree+branch; "

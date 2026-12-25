@@ -2328,3 +2328,20 @@ async def test_workers_of_a_safe_session_start_no_language_server_manager(tmp_pa
         assert manager._runtime(worker).ctx.extras.get("lsp") is None
     finally:
         await manager.shutdown()
+
+
+async def test_worker_registry_honors_tools_config(setup):
+    manager, ctx, provider, store, session = setup
+    config = manager.config
+    config.tools.enabled = {"bash": False}
+    runtime = build_runtime(config, ctx.cwd, session=session, store=store)
+    runtime.ctx.extras["provider"] = provider
+    manager = WorkerManager(config, cwd=ctx.cwd, root_ctx=runtime.ctx)
+    try:
+        worker = await manager.start(runtime.ctx, agent="explore", prompt="look")
+        await manager.wait(worker.id)
+        names = manager._runtime(worker).registry.names()
+        assert "read" in names
+        assert "bash" not in names
+    finally:
+        await manager.shutdown()

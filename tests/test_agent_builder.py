@@ -395,3 +395,24 @@ def test_read_only_agent_can_use_the_language_server_in_a_trusted_session(hostil
     assert worker.read_only is True
     assert worker.check("lsp_diagnostics", {"path": "src/lib.rs"}).decision == Decision.ALLOW
     assert worker.check("write", {"path": "src/lib.rs"}).decision == Decision.DENY
+
+
+@pytest.mark.parametrize(
+    ("tools", "allowed_tools", "present", "absent"),
+    [
+        ({"enabled": {"bash": False, "write": False}}, None, {"read", "edit"}, {"bash", "write"}),
+        ({"enabled": {"bash": True}}, None, {"bash", "read"}, set()),
+        ({"allowlist": ["read", "grep"]}, None, {"read", "grep"}, {"bash", "write", "task"}),
+        ({"allowlist": ["read", "bash"], "enabled": {"bash": False}}, None, {"read"}, {"bash"}),
+        ({"enabled": {"bash": False}}, ["bash", "read"], {"read"}, {"bash", "write"}),
+    ],
+)
+async def test_tools_config_limits_the_registry(cwd, tools, allowed_tools, present, absent):
+    config = Config.model_validate({"tools": tools})
+    runtime = build_runtime(config, cwd, allowed_tools=allowed_tools)
+    names = set(runtime.registry.names())
+    assert present <= names
+    assert not absent & names
+    for name in absent:
+        message = await runtime.registry.dispatch("c", name, "{}", runtime.ctx)
+        assert "unknown tool" in message["content"]

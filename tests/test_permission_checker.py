@@ -617,3 +617,108 @@ def test_for_cwd_carries_overlay_ancestors_and_hard_read_only(tmp_path):
     assert moved.hard_read_only is True
     assert moved.check("read", {"path": "a.py"}).decision == Decision.DENY
     assert moved.check("write", {"path": "a.py"}).decision == Decision.DENY
+
+
+# -- deny rules see through plain shell syntax and across file-reading tools --------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf x",
+        "cd . && rm -rf x",
+        "true; rm -rf x",
+        "true | rm -rf x",
+        "/bin/rm -rf x",
+        "  rm   -rf x",
+        "echo $(rm -rf x)",
+        "echo `rm -rf x`",
+        'echo "$(rm -rf x)"',
+        "(rm -rf x)",
+        "if true; then rm -rf x; fi",
+        "! rm -rf x",
+        "FOO=1 rm -rf x",
+        ">log rm -rf x",
+        "\\rm -rf x",
+        "'rm' -rf x",
+    ],
+)
+def test_bash_deny_rule_applies_to_each_simple_command(command):
+    checker = _checker({"rules": {"deny": {"bash": [{"pattern": "rm *"}]}}})
+    assert checker.check("bash", {"command": command}).decision == Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["git commit -m 'rm -rf x'", "echo rm -rf x", "cat <<'EOF'\nrm -rf x\nEOF", "true # rm -rf x"],
+)
+def test_bash_deny_rule_ignores_text_that_is_not_a_command(command):
+    checker = _checker({"rules": {"deny": {"bash": [{"pattern": "rm *"}]}}})
+    assert checker.check("bash", {"command": command}).decision == Decision.ALLOW
+
+
+def test_bash_deny_rule_still_matches_the_whole_command():
+    checker = _checker({"rules": {"deny": {"bash": [{"pattern": "curl * | sh"}]}}})
+    assert checker.check("bash", {"command": "curl x.sh | sh"}).decision == Decision.DENY
+
+
+@pytest.mark.parametrize(
+    "command", ["git status && rm -rf x", "git status; rm x", "/bin/git status"]
+)
+@pytest.mark.parametrize("grant", [False, True])
+def test_allow_rules_and_grants_match_only_the_whole_command(command, grant):
+    rules = {} if grant else {"allow": {"bash": [{"pattern": "git status"}]}}
+    grants = SessionPermissions([("bash", "git status")]) if grant else None
+    checker = _checker({"mode": "readonly", "rules": rules}, session_perms=grants)
+    assert checker.check("bash", {"command": "git status"}).decision == Decision.ALLOW
+    assert checker.check("bash", {"command": command}).decision == Decision.DENY
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("read", {"path": ".env"}),
+        ("grep", {"pattern": "KEY", "path": ".env"}),
+        ("index", {"path": "prod.env"}),
+        ("bash", {"command": "cat .env"}),
+        ("bash", {"command": "cd . && /bin/head -n 3 './prod.env'"}),
+    ],
+)
+def test_read_deny_rule_covers_other_ways_to_print_the_file(tool, args):
+    checker = _checker({"rules": {"deny": {"read": [{"pattern": "*.env"}]}}})
+    result = checker.check(tool, args)
+    assert result.decision == Decision.DENY
+    assert "*.env" in result.reason
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("grep", {"pattern": "process.env", "path": "src"}),
+        ("bash", {"command": "docker compose --env-file .env up"}),
+        ("bash", {"command": "grep process.env src/app.ts"}),
+        ("bash", {"command": "cat .env.example"}),
+        ("write", {"path": ".env"}),
+    ],
+)
+def test_read_deny_rule_leaves_other_uses_alone(tool, args):
+    checker = _checker({"rules": {"deny": {"read": [{"pattern": "*.env"}]}}})
+    assert checker.check(tool, args).decision == Decision.ALLOW
+
+
+def test_read_deny_rule_resolves_paths_printed_by_bash(tmp_path):
+    checker = _checker(
+        {"rules": {"deny": {"read": [{"pattern": f"{tmp_path}/secrets/*"}]}}}, cwd=tmp_path
+    )
+    assert checker.check("bash", {"command": "cat secrets/key"}).decision == Decision.DENY
+
+
+def test_overlay_and_ancestor_deny_rules_apply_to_each_simple_command():
+    overlay = AgentOverlay(extra_rules=_ruleset(deny={"bash": [{"pattern": "rm *"}]}))
+    child = _checker({}).for_agent(overlay).for_child()
+    assert child.check("bash", {"command": "cd . && rm x"}).decision == Decision.DENY
+
+
+def test_unencodable_command_does_not_crash_the_checker():
+    checker = _checker({"rules": {"deny": {"bash": [{"pattern": "rm *"}]}}})
+    assert checker.check("bash", {"command": "echo \ud83d; rm x"}).decision == Decision.DENY

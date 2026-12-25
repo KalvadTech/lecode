@@ -4,7 +4,8 @@ Global config lives in ``~/.config/lecode/`` (overridable with the
 ``LECODE_CONFIG_DIR`` environment variable). The only accepted format is
 TOML (``config.toml``). A project-local ``.lecode/config.toml`` (nearest,
 found by walking from the cwd up to the git root) is deep-merged over the
-global config: dicts merge recursively, scalars and lists replace.
+global config: dicts merge recursively, scalars and lists replace. ``[tools]``
+is the exception: a project can turn tools off, never back on.
 
 Setting ``LECODE_NO_PROJECT_CONFIG`` (or passing ``--no-project-config``)
 disables every repository-supplied layer: the project config, project agents,
@@ -26,7 +27,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from lecode.config.migrations import migrate_config
-from lecode.config.models import LEGACY_PERMISSION_MODES, Config
+from lecode.config.models import LEGACY_PERMISSION_MODES, Config, ToolsConfig
 from lecode.context.agents_md import find_git_root
 
 #: Environment variable overriding the global config directory.
@@ -237,6 +238,7 @@ def load_config(cwd: Path | None = None) -> LoadedConfig:
         _write_raw(global_file, raw_global)
 
     merged = raw_global
+    raw_project: dict[str, Any] = {}
 
     project_file = find_project_config(start)
     if project_file is not None:
@@ -254,4 +256,14 @@ def load_config(cwd: Path | None = None) -> LoadedConfig:
     if legacy_mode in LEGACY_PERMISSION_MODES:
         warnings.append(f"permissions.mode: '{legacy_mode}' is deprecated; coerced to 'yolo'")
     config = Config.model_validate(merged)
+    if raw_project.get("tools"):
+        global_tools = ToolsConfig.model_validate(raw_global.get("tools", {}))
+        project_tools = ToolsConfig.model_validate(raw_project["tools"])
+        requested = {name for name, on in project_tools.enabled.items() if on}
+        warnings.extend(
+            f"{project_file}: tool '{name}' stays off; the global [tools] config disables it"
+            for name in sorted(requested | set(project_tools.allowlist))
+            if not global_tools.permits(name)
+        )
+        config.tools = global_tools.narrowed_by(project_tools)
     return LoadedConfig(config=config, warnings=warnings, sources=sources)
