@@ -10,6 +10,7 @@ from lecode.session.naming import auto_name, unique_name, validate_name
 from lecode.session.stats import session_stats
 from lecode.session.storage import AmbiguousSessionError, SessionInUseError, SessionNotFoundError
 from lecode.slash.commands._common import _ask_name, _busy, _clip, _text_of
+from lecode.tui.statusline import format_cost
 
 if TYPE_CHECKING:
     from lecode.tui.app import TuiApp
@@ -131,7 +132,8 @@ async def cmd_session(app: TuiApp, args: list[str]) -> None:
         f"agent: {session.meta.agent} · model: {session.meta.model or app.config.llm.model}",
         f"messages: {stats.message_count} ({roles or 'none'})"
         f" · tombstones: {stats.tombstone_count}",
-        f"tokens: {input_tokens} in / {output_tokens} out · cost ${cost_usd:.4f}"
+        f"tokens: {input_tokens} in / {output_tokens} out"
+        f" · cost {format_cost(cost_usd, incomplete=incomplete)}"
         + (" (incomplete)" if incomplete else ""),
     ]
     app.feed.info("\n".join(lines))

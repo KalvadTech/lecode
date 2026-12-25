@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from lecode.agent.builder import runtime_prompt_sections
+from lecode.session.stats import session_stats
 from lecode.tui.statusline import format_cost, human_tokens
 
 if TYPE_CHECKING:
@@ -122,7 +123,9 @@ def render_status(
     pending: int,
     usage: tuple[int, int, float, bool],
     cost_scope: str = "session, workers included",
+    cached: tuple[int, int] = (0, 0),
 ) -> str:
+    """``cached`` is the main conversation's (cache-read, total) input tokens."""
     rows: list[tuple[str, str, str]] = []
     for group in groups:
         rows.append((group.label, human_tokens(group.tokens), _pct(group.tokens, total)))
@@ -140,16 +143,19 @@ def render_status(
         lines.append(f"  {pending} pending /add file(s) not in context yet")
     input_tokens, output_tokens, cost_usd, incomplete = usage
     lines.append(
-        f"cost: {format_cost(cost_usd)} ({cost_scope})"
+        f"cost: {format_cost(cost_usd, incomplete=incomplete)} ({cost_scope})"
         f" · {human_tokens(input_tokens)} in / {human_tokens(output_tokens)} out"
         + (" · incomplete" if incomplete else "")
     )
+    if cached[0]:
+        lines.append(f"cache: {_pct(*cached)} of this conversation's input was read from cache")
     return "\n".join(lines)
 
 
 async def cmd_status(app: TuiApp, args: list[str]) -> None:
     """``/status``: context usage by source, plus session tokens and cost."""
     status = app.status
+    stats = session_stats(app.store, app.session)
     groups, total, attachments = context_breakdown(
         runtime_prompt_sections(app.runtime),
         app.runtime.registry.openai_tool_specs(),
@@ -165,5 +171,6 @@ async def cmd_status(app: TuiApp, args: list[str]) -> None:
             attachments=attachments,
             pending=len(app.attachments),
             usage=app.current_session_usage(),
+            cached=(stats.conversation_cached_tokens, stats.conversation_input_tokens),
         )
     )

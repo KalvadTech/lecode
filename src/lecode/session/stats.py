@@ -9,7 +9,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from lecode.providers.catalog import AmbiguousModelError, Catalog, ModelNotFoundError
+from lecode.providers.catalog import (
+    AmbiguousModelError,
+    Catalog,
+    ModelNotFoundError,
+    cached_input_tokens,
+)
 from lecode.session.model import EventRecord, MessageRecord, TombstoneRecord
 from lecode.session.storage import Session, SessionStore
 
@@ -33,6 +38,9 @@ class Stats:
     input_tokens_known: bool = False
     output_tokens_known: bool = False
     cost_usd_known: bool = False
+    #: The main conversation's own prompt tokens, and how many came from the cache.
+    conversation_input_tokens: int = 0
+    conversation_cached_tokens: int = 0
 
 
 def _usage_tokens(usage: dict) -> tuple[int, int]:
@@ -60,6 +68,7 @@ def session_stats(
     output_tokens = 0
     cost_usd = 0.0
     unknown_usage_calls = 0
+    conversation_input_tokens = conversation_cached_tokens = 0
     usage_incomplete = False
     known = {"input_tokens": False, "output_tokens": False, "cost_usd": False}
 
@@ -87,6 +96,8 @@ def session_stats(
         if record.role == "assistant":
             completed_turns += not record.message.get("incomplete", False)
             in_tok, _ = _usage_tokens(record.usage or {})
+            conversation_input_tokens += in_tok
+            conversation_cached_tokens += cached_input_tokens(record.usage)[0]
             if in_tok:
                 context_candidates.append((record.seq, in_tok))
         role_counts[record.role] = role_counts.get(record.role, 0) + 1
@@ -113,7 +124,7 @@ def session_stats(
             except ModelNotFoundError, AmbiguousModelError:
                 usage_incomplete = True
                 continue
-            cost_usd += (in_tok * pricing.prompt + out_tok * pricing.completion) / 1_000_000
+            cost_usd += pricing.cost(in_tok, out_tok, usage)
             usage_incomplete |= not pricing.known
             known["cost_usd"] |= pricing.known
 
@@ -153,7 +164,7 @@ def session_stats(
             except ModelNotFoundError, AmbiguousModelError:
                 usage_incomplete = True
                 continue
-            cost_usd += (in_tok * pricing.prompt + out_tok * pricing.completion) / 1e6
+            cost_usd += pricing.cost(in_tok, out_tok, usage)
             usage_incomplete |= not pricing.known
             known["cost_usd"] |= pricing.known
         else:
@@ -185,4 +196,6 @@ def session_stats(
         input_tokens_known=known["input_tokens"],
         output_tokens_known=known["output_tokens"],
         cost_usd_known=known["cost_usd"],
+        conversation_input_tokens=conversation_input_tokens,
+        conversation_cached_tokens=conversation_cached_tokens,
     )

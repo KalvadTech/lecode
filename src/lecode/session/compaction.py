@@ -70,10 +70,11 @@ def priced_usage(usage: dict | None, model: str, catalog: Catalog | None) -> dic
         pricing = catalog.get(model).pricing
     except ModelNotFoundError, AmbiguousModelError:
         return usage
-    cost = (
-        (usage.get("input_tokens") or usage.get("prompt_tokens") or 0) * pricing.prompt
-        + (usage.get("output_tokens") or usage.get("completion_tokens") or 0) * pricing.completion
-    ) / 1e6
+    cost = pricing.cost(
+        usage.get("input_tokens") or usage.get("prompt_tokens") or 0,
+        usage.get("output_tokens") or usage.get("completion_tokens") or 0,
+        usage,
+    )
     return {
         **usage,
         "cost_usd": cost,

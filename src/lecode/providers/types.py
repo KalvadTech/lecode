@@ -77,6 +77,7 @@ class ChatProvider(Protocol):
         tools: list[dict[str, Any]] | None = None,
         reasoning_effort: str | None = None,
         max_tokens: int | None = None,
+        extra_body: dict[str, Any] | None = None,
     ) -> AsyncIterator[StreamEvent]: ...
 
 
