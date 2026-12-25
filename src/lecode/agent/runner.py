@@ -854,10 +854,10 @@ class AgentRunner:
                     max_tokens=headroom,
                 )
 
-            if not reasoning_keys:
-                return await self._collect(stream(messages), on_event)
             try:
-                return await self._collect(stream(messages), on_event, may_reject=True)
+                return await self._collect(
+                    stream(messages), on_event, may_reject=bool(reasoning_keys)
+                )
             except _RequestRejected as rejected:
                 refusal = rejected.error
             await self._emit(

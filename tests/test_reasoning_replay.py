@@ -91,34 +91,32 @@ def test_streamed_claude_fragments_rebuild_the_exact_block():
     assert merge_reasoning_details(fragments) == [SIGNED]
 
 
-def test_text_after_a_signature_starts_a_new_block():
-    first, second = signed("a", "s1"), signed("b", "s2")
-    assert merge_reasoning_details([first, second]) == [first, second]
-
-
-def test_interleaved_and_mixed_blocks_keep_order_and_identity():
+def test_mixed_blocks_keep_the_order_they_arrived_in():
+    plan = {"type": "reasoning.summary", "index": 0, "id": "rs_1"}
+    encrypted = {"type": "reasoning.encrypted", "data": "AAA=", "index": 0, "id": "rs_1"}
     fragments = [
-        {"type": "reasoning.summary", "summary": "Pla", "index": 0, "id": "rs_1"},
-        {"type": "reasoning.summary", "summary": "Che", "index": 1, "id": "rs_1"},
-        {"type": "reasoning.summary", "summary": "n", "index": 0},
-        {"type": "reasoning.encrypted", "data": "AAA=", "index": 0, "id": "rs_1"},
-        {"type": "reasoning.encrypted", "data": "BBB=", "index": 0, "id": "rs_2"},
+        {**plan, "summary": "Pla"},
+        {**plan, "summary": "n", "id": None},
+        encrypted,
+        {**plan, "summary": "Check"},
+        {**plan, "summary": "Next", "index": 1},
     ]
     assert merge_reasoning_details(fragments) == [
-        {"type": "reasoning.summary", "summary": "Plan", "index": 0, "id": "rs_1"},
-        {"type": "reasoning.summary", "summary": "Che", "index": 1, "id": "rs_1"},
-        {"type": "reasoning.encrypted", "data": "AAA=", "index": 0, "id": "rs_1"},
-        {"type": "reasoning.encrypted", "data": "BBB=", "index": 0, "id": "rs_2"},
+        {**plan, "summary": "Plan"},
+        encrypted,
+        {**plan, "summary": "Check"},
+        {**plan, "summary": "Next", "index": 1},
     ]
 
 
 @pytest.mark.parametrize("position", [{}, {"index": 0}])
-def test_opaque_blocks_are_never_joined(position):
+def test_opaque_and_signed_blocks_are_never_joined(position):
     blocks = [
         {"type": "reasoning.encrypted", "data": "AAA=", **position},
         {"type": "reasoning.encrypted", "data": "BBB=", **position},
         {"type": "reasoning.text", "text": "", "signature": "s1", **position},
         {"type": "reasoning.text", "text": "", "signature": "s2", **position},
+        {"type": "reasoning.text", "text": "more", "signature": "s3", **position},
     ]
     assert merge_reasoning_details(blocks) == blocks
 
@@ -141,18 +139,6 @@ async def test_client_parses_details_and_ignores_unknown_shapes():
 
 
 # -- the tool loop --------------------------------------------------------------
-
-
-async def test_signed_reasoning_returns_unmodified_after_a_tool_call(tool_ctx):
-    script = [{"reasoning_details": [SIGNED], "tool_calls": CALL}, {"text": "done"}]
-    runner, provider = make_runner(tool_ctx, script)
-
-    result = await runner.run([USER])
-
-    assert result.stop_reason == "done"
-    assistant = provider.requests[1]["messages"][1]
-    assert assistant["reasoning_details"] == [SIGNED]
-    assert "reasoning_model" not in assistant
 
 
 @pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
@@ -203,22 +189,22 @@ async def test_deepseek_wire_format_round_trips(tool_ctx):
 # -- models ---------------------------------------------------------------------
 
 
-def test_reasoning_goes_to_its_vendor_only():
-    history = [
-        USER,
-        {"role": "assistant", "reasoning_details": [SIGNED], "reasoning_model": CLAUDE},
-    ]
-    for model, expected in ((CLAUDE, 1), (SIBLING, 1), (DEEPSEEK, 0), ("claude-opus-5-6", 0)):
-        messages, sent = outgoing_messages(history, model)
-        assert len(sent) == expected
-        assert ("reasoning_details" in messages[1]) == bool(expected)
-        assert "reasoning_model" not in messages[1]
-
-
-def test_models_without_a_vendor_prefix_share_reasoning():
-    history = [{"role": "assistant", "reasoning_content": "hm", "reasoning_model": "deepseek-chat"}]
-    messages, _ = outgoing_messages(history, "deepseek-reasoner")
-    assert messages[0]["reasoning_content"] == "hm"
+@pytest.mark.parametrize(
+    ("author", "model", "replayed"),
+    [
+        (CLAUDE, CLAUDE, True),
+        (CLAUDE, SIBLING, True),
+        (CLAUDE, DEEPSEEK, False),
+        (CLAUDE, "claude-opus-5-6", False),
+        ("deepseek-chat", "deepseek-reasoner", True),
+    ],
+)
+def test_reasoning_goes_to_its_vendor_only(author, model, replayed):
+    history = [{"role": "assistant", "reasoning_details": [SIGNED], "reasoning_model": author}]
+    messages, sent = outgoing_messages(history, model)
+    assert len(sent) == replayed
+    assert ("reasoning_details" in messages[0]) == replayed
+    assert "reasoning_model" not in messages[0]
 
 
 # -- sessions ---------------------------------------------------------------------

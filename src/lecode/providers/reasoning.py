@@ -45,11 +45,10 @@ def merge_reasoning_details(fragments: Iterable[Mapping[str, Any]]) -> list[dict
     """
     blocks: list[dict[str, Any]] = []
     for fragment in fragments:
-        candidates = blocks if fragment.get("index") is not None else blocks[-1:]
-        block = next((b for b in reversed(candidates) if _continues(b, fragment)), None)
-        if block is None:
+        if not blocks or not _continues(blocks[-1], fragment):
             blocks.append(dict(fragment))
             continue
+        block = blocks[-1]
         for key, value in fragment.items():
             if value is None:
                 continue
@@ -89,12 +88,6 @@ def reasoning_text(message: Mapping[str, Any]) -> str:
         parts = [d.get("text") or d.get("summary") for d in details if isinstance(d, dict)]
         return "\n\n".join(str(part) for part in parts if part)
     return str(message.get("reasoning_content") or message.get("reasoning") or "")
-
-
-def reasoning_chars(message: Mapping[str, Any]) -> int:
-    """Characters the reasoning adds to a request, opaque data included."""
-    payload = {key: message[key] for key in REASONING_PAYLOADS if message.get(key)}
-    return len(json.dumps(payload, ensure_ascii=False)) if payload else 0
 
 
 def reasoning_key(message: Mapping[str, Any]) -> str | None:

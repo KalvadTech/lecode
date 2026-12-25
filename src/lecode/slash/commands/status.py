@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from lecode.agent.builder import runtime_prompt_sections
-from lecode.providers.reasoning import reasoning_chars
 from lecode.tui.statusline import format_cost, human_tokens
 
 if TYPE_CHECKING:
@@ -66,7 +65,7 @@ def _content_chars(content: Any) -> tuple[int, int]:
 
 def _message_group(history: Sequence[Mapping[str, Any]]) -> tuple[Group, int]:
     """The non-system messages by role, plus the count of attachment parts."""
-    sizes = {"user": 0, "assistant": 0, "reasoning": 0, "tool results": 0}
+    sizes = {"user": 0, "assistant": 0, "tool results": 0}
     attachments = 0
     for message in history:
         role = message.get("role")
@@ -78,7 +77,6 @@ def _message_group(history: Sequence[Mapping[str, Any]]) -> tuple[Group, int]:
             calls = message.get("tool_calls") or []
             chars += len(json.dumps(calls, ensure_ascii=False)) if calls else 0
             sizes["assistant"] += chars
-            sizes["reasoning"] += reasoning_chars(message)
         elif role == "tool":
             sizes["tool results"] += chars
         else:
