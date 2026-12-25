@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from lecode.config.models import Config
 from lecode.hooks import POST_COMPACT, PRE_COMPACT
 from lecode.providers.catalog import AmbiguousModelError, Catalog, ModelNotFoundError
+from lecode.providers.reasoning import without_reasoning
 from lecode.providers.types import CompletedMessage
 from lecode.session.storage import Session, SessionStore
 
@@ -116,7 +117,7 @@ def _line(message: dict, budget: int) -> str | None:
     from lecode.memory.recall import _safe_message
 
     # Encode one record incrementally; never materialize then chop a transcript.
-    safe = _safe_message(message)
+    safe = _safe_message(without_reasoning(message))
     pending = [safe]
     size = 0
     while pending:

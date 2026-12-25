@@ -206,6 +206,9 @@ can react precisely. Full contract: [docs/cli.md](docs/cli.md).
   `/editsys` opens the system prompt in `$EDITOR`.
 - **Reasoning levels** — `/thinking` sets the reasoning effort; collapsible
   thinking blocks in the feed; the statusline shows the active override.
+  The model's reasoning is kept in the session and sent back unmodified, so it
+  carries across tool calls and resumes. If the provider refuses it (for
+  example after the history was compacted), lecode resends without it.
 - **Pickers and polish** — `/` opens a slash-command dropdown, `@` and `.`
   open fuzzy file/agent/persona pickers — all in themed panels; Tab path
   completion; queued prompts while the agent runs, Alt-Enter to steer
