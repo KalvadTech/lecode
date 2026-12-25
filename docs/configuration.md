@@ -235,6 +235,8 @@ These get past a deny rule:
   directory;
 - rules that name a redirect, a variable assignment, `export` or `unset`, which
   match only the whole command;
+- words written after a redirect (`cat 2>/dev/null .env`), and command lines the
+  bash parser cannot read;
 - another tool: a `write` rule does not cover `edit` or a `bash` redirect.
 
 A project config replaces a global rule list for the same tool, as with any

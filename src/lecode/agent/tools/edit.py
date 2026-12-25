@@ -16,6 +16,7 @@ Editing a file never read (or written) in this session is refused unless
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from itertools import accumulate
 from pathlib import Path
 
@@ -33,20 +34,18 @@ def _normalize(text: str) -> str:
     return " ".join(text.split())
 
 
-def _newline_near(content: str, position: int) -> str:
-    """The line ending in use at ``position``: the next one, else the last one before it."""
-    following = _LINE_BREAK.search(content, position)
-    if following is not None:
-        return following.group()
-    preceding = _LINE_BREAK.findall(content)
-    return preceding[-1] if preceding else "\n"
+def _with_file_newlines(new: str, content: str, positions: list[int]) -> list[str]:
+    """``new`` for each position, using the line ending that follows it in the file.
 
-
-def _with_newlines_of(new: str, content: str, position: int) -> str:
-    """``new`` using the file's line endings, unless it spells out its own."""
-    if "\r" in new or "\n" not in new:
-        return new
-    return new.replace("\n", _newline_near(content, position))
+    Falls back to the file's last line ending. A ``new`` that spells out ``\\r``
+    keeps its own.
+    """
+    breaks = [] if "\r" in new or "\n" not in new else list(_LINE_BREAK.finditer(content))
+    if not breaks:
+        return [new] * len(positions)
+    starts = [line_break.start() for line_break in breaks]
+    nearest = (min(bisect_left(starts, position), len(breaks) - 1) for position in positions)
+    return [new.replace("\n", breaks[index].group()) for index in nearest]
 
 
 def _without_final_break(line: str) -> str:
@@ -83,9 +82,8 @@ def _fuzzy_replace(
     if len(spans) > 1 and not replace_all:
         return None, f"old_string occurs {len(spans)} times; pass replace_all or add more context"
     if spans:
-        replacements = [
-            new if literal else _with_newlines_of(new, content, start) for start, _ in spans
-        ]
+        starts = [start for start, _ in spans]
+        replacements = [new] * len(spans) if literal else _with_file_newlines(new, content, starts)
         return _splice(content, spans, replacements), None
     return _whitespace_normalized_replace(content, old, new, replace_all)
 
@@ -132,9 +130,8 @@ def _whitespace_normalized_replace(
         last = start + size - 1
         last_text = lines[last] if deletes_lines else _without_final_break(lines[last])
         spans.append((offsets[start], offsets[last] + len(last_text)))
-    return _splice(
-        content, spans, [_with_newlines_of(new, content, start) for start, _ in spans]
-    ), None
+    replacements = _with_file_newlines(new, content, [start for start, _ in spans])
+    return _splice(content, spans, replacements), None
 
 
 def _parse_anchor(anchor: str) -> tuple[int, str] | None:
@@ -171,8 +168,8 @@ def _crc_replace(
     if span_start == 0 and content.startswith(_BYTE_ORDER_MARK):
         span_start = len(_BYTE_ORDER_MARK)
         new = new.removeprefix(_BYTE_ORDER_MARK)
-    replacement = _with_newlines_of(new, content, span_start)
-    return _splice(content, [(span_start, span_end)], [replacement]), None
+    replacements = _with_file_newlines(new, content, [span_start])
+    return _splice(content, [(span_start, span_end)], replacements), None
 
 
 class EditTool(Tool):
