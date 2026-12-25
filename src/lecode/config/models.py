@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
+from lecode.tool_names import normalize_mcp_name
+
 #: Current on-disk schema version. Bump when adding a migration.
 CURRENT_SCHEMA_VERSION = 2
 
@@ -81,6 +83,23 @@ class ToolsConfig(BaseModel):
 
     enabled: dict[str, bool] = Field(default_factory=dict)
     allowlist: list[str] = Field(default_factory=list)
+
+    def permits(self, name: str) -> bool:
+        """Whether ``name`` may be registered; MCP tools match in either spelling."""
+        wanted = normalize_mcp_name(name)
+        if any(not on and normalize_mcp_name(key) == wanted for key, on in self.enabled.items()):
+            return False
+        return not self.allowlist or wanted in map(normalize_mcp_name, self.allowlist)
+
+    def narrowed_by(self, project: ToolsConfig) -> ToolsConfig:
+        """These limits plus a project's: a tool is on only when both permit it."""
+        enabled = {
+            **project.enabled,
+            **{name: False for name, on in self.enabled.items() if not on},
+        }
+        if self.allowlist:
+            enabled |= {name: False for name in self.allowlist if not project.permits(name)}
+        return ToolsConfig(enabled=enabled, allowlist=self.allowlist or project.allowlist)
 
 
 class WorktreeConfig(BaseModel):

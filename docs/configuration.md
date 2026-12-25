@@ -7,7 +7,8 @@ lecode reads TOML config only (`config.toml`):
   on first run.
 - **Project**: `.lecode/config.toml`, found by walking from the cwd up to
   the git root. Deep-merged over the global config: dicts merge recursively,
-  scalars and lists replace. `--no-project-config` or
+  scalars and lists replace, except [`[tools]`](#tools), which a project can
+  only narrow. `--no-project-config` or
   `LECODE_NO_PROJECT_CONFIG=1` skips it, together with project agents,
   skills and prompts (see [Untrusted repositories](cli.md#untrusted-repositories)).
 - **CLI flags** apply on top of both (`--model`, `--thinking`, `--header`, `--provider`, `--base-url`,
@@ -95,6 +96,19 @@ If compaction cannot make a request fit safely, the run pauses. The unused
 |---|---|---|
 | `enabled` | `{}` | per-tool on/off, e.g. `enabled = { bash = false }` |
 | `allowlist` | `[]` | when non-empty, only these tools are registered |
+
+A tool that is off is never registered, so the model does not see it and cannot
+call it. This covers every tool, including MCP tools (`mcp:<server>:<tool>`),
+subagents and workers. Names must match exactly. `enabled = { x = false }` wins
+over `allowlist`, and `--allowed-tools` narrows further. MCP tools hidden behind
+`tool_search` need `tool_search` in the `allowlist` too.
+
+A project config can turn more tools off but cannot turn on one that the global
+config turned off: lecode warns and keeps it off. When both set an `allowlist`,
+only tools in both are registered.
+
+Turning off `write` and `edit` does not make a session read-only while `bash` is
+on. Use `--safe` for that.
 
 ## `[worktree]`
 
@@ -188,12 +202,47 @@ pattern = "rm -rf*"
 kind = "glob"   # "glob" (default) or "regex"
 ```
 
-Last match wins within a table; deny rules are unbypassable (even in `yolo`),
-and `ask` rules still prompt. Read-class tools (`read`, `index`, `grep`,
+Last match wins within a table; deny rules win over every allow rule, session
+approval and mode (even `yolo`), and `ask` rules still prompt. Read-class tools (`read`, `index`, `grep`,
 `find_files`, `list_dir`, `lsp_diagnostics`, `memory_read`, `memory_search`,
 `task`, and Exa/context7/grep.app MCP tools) are the only tools allowed in
 `readonly`. A 3rd identical consecutive call escalates Allow → Ask, the 4th
 is denied (doom-loop guard).
+
+### What deny rules guarantee
+
+A matching deny always wins, but matching is done on text. It stops a model from
+doing the plain thing you ruled out. It is not a sandbox.
+
+- **`bash` rules** are matched against the whole command and against each simple
+  command in it. `rm *` catches `cd . && rm -rf x`, `/bin/rm -rf x`,
+  `FOO=1 rm x` and `echo $(rm x)`. The command line is parsed as bash, whatever
+  your shell is.
+- **`read` rules** also cover `grep` and `index` on that path, and files named in
+  plain `cat`, `head`, `tail`, `less` and `more` commands.
+- **`allow` and `ask` rules** match only the whole command, so
+  `allow "git status"` does not approve `git status && rm -rf x`. A wildcard
+  still spans separators: `allow "git *"` does approve it.
+
+These get past a deny rule:
+
+- commands run by another command: `sh -c`, `sudo`, `env`, `xargs`,
+  `find -exec`, scripts, Python and other interpreters;
+- variables, globs and another spelling of the same thing: `$CMD x`, `cat .e*`,
+  `rm -r -f` against `rm -rf *`, `git -C . push` against `git push*`;
+- any other way to a denied file: `sed`, `cp`, `cat < .env`, a `grep` over the
+  directory that holds it, or `cat` after a `cd`, when the pattern needs the
+  directory;
+- rules that name a redirect, a variable assignment, `export` or `unset`, which
+  match only the whole command;
+- words written after a redirect (`cat 2>/dev/null .env`), and command lines the
+  bash parser cannot read;
+- another tool: a `write` rule does not cover `edit` or a `bash` redirect.
+
+A project config replaces a global rule list for the same tool, as with any
+other list. In a repository you do not trust, use `--no-project-config`. To keep
+the model away from the shell, [turn `bash` off](#tools). For a real boundary,
+run lecode in a container or as a user without access.
 
 ## `[notifications]`
 

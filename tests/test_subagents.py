@@ -149,6 +149,18 @@ def test_child_registry_keeps_memory_readers_and_strips_durable_writers():
     assert set(parent.names()) == readers | writers
 
 
+async def test_subagent_is_not_offered_tools_disabled_in_config(tmp_path, monkeypatch):
+    provider = FakeProvider([{"text": "done"}])
+    config = Config.model_validate({"tools": {"enabled": {"bash": False}}})
+    runtime = make_runtime(tmp_path, monkeypatch, provider, config)
+    await run_subagent(
+        runtime.ctx, runtime.registry, runtime.agents, name="general", prompt="do it"
+    )
+    offered = {spec["function"]["name"] for spec in provider.requests[0]["tools"]}
+    assert "read" in offered
+    assert "bash" not in offered
+
+
 async def test_child_can_read_shared_facts_with_project_context(tmp_path, monkeypatch):
     from lecode.session.storage import SessionStore
 

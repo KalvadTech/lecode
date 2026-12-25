@@ -5,6 +5,9 @@ rules, session grants, then mode fallback. Overlay rules and fallback are
 intersected with that result and every ancestor policy: Deny > Ask > Allow.
 Path rules match the original target and normalized absolute/relative paths
 in the executing checker's cwd, including when evaluating ancestor policy.
+Deny rules also see each simple command of a bash command line, and ``read``
+denies cover grep, index and plain ``cat``-like commands. Allow and ask rules
+match only the whole target, so this can never widen what they grant.
 
 Only the executing checker's doom tracker records the call: the 3rd identical
 consecutive call turns Allow into Ask; the 4th+ is Deny. Agent views share a
@@ -30,6 +33,7 @@ from lecode.permission.patterns import (
     rule_matches,
     target_of,
 )
+from lecode.permission.shell import plain_words, printed_files, simple_commands
 
 
 class Decision(StrEnum):
@@ -223,7 +227,7 @@ class PermissionChecker:
         if self.mode == "readonly" or self._read_only:
             return False
         return all(
-            self._policy_decision(name, {}, ("",)).decision == Decision.ALLOW
+            self._policy_decision(name, {}, ("",), {name: ("",)}).decision == Decision.ALLOW
             for name in ("memory_write", "memory_correct")
         )
 
@@ -283,22 +287,58 @@ class PermissionChecker:
             tool_name in ("read", "write", "edit", "list_dir")
             or (tool_name in ("grep", "find_files") and args.get("path"))
         ):
-            absolute = os.path.abspath(self._cwd / target)
-            targets = (target, absolute, os.path.relpath(absolute, self._cwd))
-        result = self._policy_decision(tool_name, args, targets)
+            targets = self._path_forms(target)
+        deny_targets = self._deny_targets(tool_name, args, targets)
+        result = self._policy_decision(tool_name, args, targets, deny_targets)
         return self._apply_doom_loop(tool_name, args, result)
+
+    def _path_forms(self, path: str) -> tuple[str, ...]:
+        absolute = os.path.abspath(self._cwd / path)
+        return (path, absolute, os.path.relpath(absolute, self._cwd))
+
+    def _deny_targets(
+        self, tool_name: str, args: dict[str, Any], targets: tuple[str, ...]
+    ) -> dict[str, tuple[str, ...]]:
+        """What deny rules match, per rule table.
+
+        Wider than what allow and ask rules match: every simple command inside
+        a bash command line, and the files ``grep``, ``index`` and plain
+        ``cat``-like commands print, which count as reads.
+        """
+        if tool_name == "bash":
+            commands = simple_commands(targets[0])
+            plain = [plain_words(words) for words in commands]
+            printed = [
+                form
+                for words in plain
+                for path in printed_files(words)
+                for form in (path, os.path.expanduser(path))
+            ]
+            return {
+                "bash": (*targets, *(" ".join(words) for words in [*commands, *plain])),
+                "read": tuple(form for path in printed for form in self._path_forms(path)),
+            }
+        if tool_name in ("grep", "index") and args.get("path"):
+            return {tool_name: targets, "read": self._path_forms(str(args["path"]))}
+        return {tool_name: targets}
 
     # -- pipeline steps ------------------------------------------------------
 
     def _policy_decision(
-        self, tool_name: str, args: dict[str, Any], targets: tuple[str, ...]
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        targets: tuple[str, ...],
+        deny_targets: dict[str, tuple[str, ...]],
     ) -> CheckResult:
         """Intersect every policy layer without recording an ancestor call."""
-        results = [self._base_decision(tool_name, args, targets, None)]
+        results = [self._base_decision(tool_name, args, targets, deny_targets, None)]
         if self._overlay is not None:
-            results.append(self._base_decision(tool_name, args, targets, self._overlay))
+            results.append(
+                self._base_decision(tool_name, args, targets, deny_targets, self._overlay)
+            )
         if self._parent is not None:
-            results.append(self._parent._policy_decision(tool_name, args, targets))
+            results.append(self._parent._policy_decision(tool_name, args, targets, deny_targets))
         priority = {Decision.ALLOW: 0, Decision.ASK: 1, Decision.DENY: 2}
         return max(results, key=lambda result: priority[result.decision])
 
@@ -307,12 +347,13 @@ class PermissionChecker:
         tool_name: str,
         args: dict[str, Any],
         targets: tuple[str, ...],
+        deny_targets: dict[str, tuple[str, ...]],
         overlay: AgentOverlay | None,
     ) -> CheckResult:
-        # Deny rules are unbypassable: global table + overlay extras.
-        deny = self._last_match(self._rules.deny, tool_name, targets)
+        # Deny rules win over every rule, grant and mode: global table + overlay extras.
+        deny = self._deny_match(self._rules.deny, deny_targets)
         if overlay is not None:
-            deny = self._last_match(overlay.extra_rules.deny, tool_name, targets) or deny
+            deny = self._deny_match(overlay.extra_rules.deny, deny_targets) or deny
         if deny is not None:
             return CheckResult(Decision.DENY, f"deny rule matched: {deny.pattern}", deny)
 
@@ -345,6 +386,15 @@ class PermissionChecker:
         # Mode fallback.
         mode = overlay.mode if overlay and overlay.mode else self._mode
         return self._mode_fallback(mode, tool_name, args)
+
+    def _deny_match(
+        self, table: dict[str, list[PermissionRule]], deny_targets: dict[str, tuple[str, ...]]
+    ) -> PermissionRule | None:
+        for tool_name, targets in deny_targets.items():
+            match = self._last_match(table, tool_name, targets)
+            if match is not None:
+                return match
+        return None
 
     def _last_match(
         self, table: dict[str, list[PermissionRule]], tool_name: str, targets: tuple[str, ...]
