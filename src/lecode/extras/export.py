@@ -173,13 +173,14 @@ def export_markdown(session: Session, store: SessionStore) -> str:
 def _shareable_jsonl(path: Path) -> str:
     """The raw session without the model's reasoning, which may be signed or encrypted."""
     lines = []
-    for line in path.read_text(encoding="utf-8").splitlines(keepends=True):
-        record = parse_record(line)
-        if isinstance(record, MessageRecord):
-            stripped = record.model_copy(update={"message": without_reasoning(record.message)})
-            if stripped != record:
-                line = stripped.model_dump_json() + "\n"
-        lines.append(line)
+    with path.open(encoding="utf-8") as session:
+        for line in session:
+            record = parse_record(line)
+            if isinstance(record, MessageRecord):
+                stripped = record.model_copy(update={"message": without_reasoning(record.message)})
+                if stripped != record:
+                    line = stripped.model_dump_json() + "\n"
+            lines.append(line)
     return "".join(lines)
 
 

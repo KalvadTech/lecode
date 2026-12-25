@@ -14,11 +14,11 @@ from tests.test_provider_client import BASE, CHAT_URL, _chunk, _sse, _sse_route
 
 from lecode.agent.runner import AgentRunner, Error, LlmResponse, Retrying
 from lecode.agent.tools.base import ToolRegistry
-from lecode.extras.export import export_html, export_markdown, share_gist
-from lecode.providers.budget import BudgetedProvider
+from lecode.extras.export import _shareable_jsonl, export_html, export_markdown, share_gist
+from lecode.providers.budget import BudgetedProvider, CostLimitError
 from lecode.providers.openai_compat import ChatClient, ProviderError
 from lecode.providers.reasoning import merge_reasoning_details, outgoing_messages
-from lecode.providers.types import collect
+from lecode.providers.types import ReasoningDetails, TokenDelta
 from lecode.session.compaction import compact_session, estimate_request
 from lecode.session.storage import SessionStore
 
@@ -112,8 +112,14 @@ def test_interleaved_and_mixed_blocks_keep_order_and_identity():
     ]
 
 
-def test_encrypted_blocks_without_an_index_are_never_joined():
-    blocks = [{"type": "reasoning.encrypted", "data": d} for d in ("AAA=", "BBB=")]
+@pytest.mark.parametrize("position", [{}, {"index": 0}])
+def test_opaque_blocks_are_never_joined(position):
+    blocks = [
+        {"type": "reasoning.encrypted", "data": "AAA=", **position},
+        {"type": "reasoning.encrypted", "data": "BBB=", **position},
+        {"type": "reasoning.text", "text": "", "signature": "s1", **position},
+        {"type": "reasoning.text", "text": "", "signature": "s2", **position},
+    ]
     assert merge_reasoning_details(blocks) == blocks
 
 
@@ -128,10 +134,10 @@ async def test_client_parses_details_and_ignores_unknown_shapes():
         )
     )
     async with ChatClient(BASE) as client:
-        completed = await collect(client.stream_chat([USER], model=CLAUDE))
-    assert completed.reasoning_details == [SIGNED]
-    assert completed.reasoning == "I sho"
-    assert completed.content == "ok"
+        events = [event async for event in client.stream_chat([USER], model=CLAUDE)]
+    fragments = [f for e in events if isinstance(e, ReasoningDetails) for f in e.fragments]
+    assert merge_reasoning_details(fragments) == [SIGNED]
+    assert TokenDelta("ok") in events
 
 
 # -- the tool loop --------------------------------------------------------------
@@ -207,6 +213,12 @@ def test_reasoning_goes_to_its_vendor_only():
         assert len(sent) == expected
         assert ("reasoning_details" in messages[1]) == bool(expected)
         assert "reasoning_model" not in messages[1]
+
+
+def test_models_without_a_vendor_prefix_share_reasoning():
+    history = [{"role": "assistant", "reasoning_content": "hm", "reasoning_model": "deepseek-chat"}]
+    messages, _ = outgoing_messages(history, "deepseek-reasoner")
+    assert messages[0]["reasoning_content"] == "hm"
 
 
 # -- sessions ---------------------------------------------------------------------
@@ -311,30 +323,13 @@ async def test_refused_reasoning_is_dropped_for_good_and_new_reasoning_still_rep
 async def test_a_refusal_unrelated_to_reasoning_still_fails(tool_ctx):
     script = [
         {"reasoning_details": [SIGNED], "tool_calls": CALL},
-        {"error": refusal()},
         {"error": ProviderError("bad tool schema", status=400)},
+        {"error": ProviderError("reasoning_content is missing", status=400)},
     ]
     runner, _ = make_runner(tool_ctx, script)
     with pytest.raises(ProviderError, match="bad tool schema"):
         await runner.run([USER])
     assert not runner._rejected_reasoning
-
-
-async def test_an_endpoint_that_never_accepts_reasoning_stops_being_asked(tool_ctx):
-    turns = [{"reasoning": f"thought {n}", "tool_calls": CALL} for n in range(4)]
-    script = [
-        turns[0],
-        {"error": refusal(422)},
-        turns[1],
-        {"error": refusal(422)},
-        turns[2],
-        turns[3],
-        {"text": "done"},
-    ]
-    runner, provider = make_runner(tool_ctx, script, model="strict/model")
-    result = await runner.run([USER])
-    assert result.stop_reason == "done"
-    assert not any("reasoning" in m for r in provider.requests[4:] for m in r["messages"])
 
 
 async def test_a_refusal_does_not_use_up_a_cost_limit(tool_ctx):
@@ -353,6 +348,13 @@ async def test_a_refusal_does_not_use_up_a_cost_limit(tool_ctx):
     result = await runner.run([USER])
     assert result.stop_reason == "done"
     assert budget.cost_usd == pytest.approx(0.2)
+
+
+async def test_a_refusal_after_output_still_counts_as_unknown_spend():
+    provider = FakeProvider([{"text": "paid for", "interrupt": refusal()}])
+    budget = BudgetedProvider(provider, sample_catalog(), 1)
+    with pytest.raises(CostLimitError):
+        await budget.complete([USER], "anthropic/claude-sonnet-4")
 
 
 async def test_the_empty_reply_nudge_leaves_the_system_prompt_alone(tool_ctx):
@@ -430,3 +432,18 @@ async def test_exports_show_thinking_but_never_signatures(store, tmp_path):
     session.path.unlink()
     imported = store.import_session(source)
     assert store.load_for_model(imported)[0]["content"] == "SUMMARY"
+
+
+def test_unicode_line_separators_do_not_hide_reasoning_from_share(store, tmp_path):
+    session = store.create("s", cwd=tmp_path)
+    store.append_message(
+        session,
+        {
+            "role": "assistant",
+            "content": "one\u2028two\x85three",
+            "reasoning_details": [signed("thought", "OPAQUE")],
+        },
+    )
+    shared = _shareable_jsonl(session.path)
+    assert "OPAQUE" not in shared
+    assert "three" in shared

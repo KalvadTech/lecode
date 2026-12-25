@@ -103,9 +103,11 @@ class BudgetedProvider:
         usage = None
         stream = None
         stream_error = None
+        started = False
         try:
             stream = self.provider.stream_chat(messages, model=model, **kwargs)
             async for event in stream:
+                started = True
                 if isinstance(event, Usage):
                     usage = event.usage
                 yield event
@@ -113,7 +115,7 @@ class BudgetedProvider:
             stream_error = exc
         finally:
             unbilled = (
-                usage is None
+                not started
                 and isinstance(stream_error, ProviderError)
                 and stream_error.request_rejected
             )

@@ -221,12 +221,12 @@ CONTINUE_PROMPT = "Please continue."
 EMPTY_NUDGE_LIMIT = 3
 
 
-#: Consecutive refusals after which an endpoint is taken not to accept reasoning at all.
-REASONING_REFUSAL_LIMIT = 2
-
-
 class _RequestRejected(Exception):
     """The provider refused a request carrying reasoning before generating anything."""
+
+    def __init__(self, error: ProviderError) -> None:
+        super().__init__(str(error))
+        self.error = error
 
 
 class ContextPaused(Exception):
@@ -350,9 +350,6 @@ class AgentRunner:
         self._calibration_model = self.model
         #: Reasoning (by key) the provider refused; the history keeps it, requests omit it.
         self._rejected_reasoning: set[str] = set()
-        #: Refusals since the provider last accepted reasoning, and the model they are about.
-        self._reasoning_refusals = 0
-        self._reasoning_refusal_model = self.model
         # Subagent seam: child runners reach the provider through ctx.
         self.ctx.extras["provider"] = provider
         self._seen_generation = self.memory_generation()
@@ -807,20 +804,11 @@ class AgentRunner:
             else:
                 history.insert(0, prompt)
 
-    def _replay(self, history: list[ChatMessage]) -> tuple[list[ChatMessage], list[str]]:
-        """The history as the provider should see it, and the reasoning it carries."""
-        if self._reasoning_refusal_model != self.model:
-            self._reasoning_refusal_model = self.model
-            self._reasoning_refusals = 0
-        if self._reasoning_refusals >= REASONING_REFUSAL_LIMIT:
-            return [cast(ChatMessage, without_reasoning(m)) for m in history], []
-        return outgoing_messages(history, self.model, self._rejected_reasoning)
-
     def _outgoing(self, history: list[ChatMessage]) -> list[ChatMessage]:
-        return self._replay(history)[0]
+        """The history as the provider should see it."""
+        return outgoing_messages(history, self.model, self._rejected_reasoning)[0]
 
     def _reject_reasoning(self, keys: list[str]) -> None:
-        self._reasoning_refusals += 1
         self._rejected_reasoning.update(keys)
         if self.store is not None and self.session is not None:
             self.store.reject_reasoning(self.session, keys)
@@ -834,7 +822,9 @@ class AgentRunner:
         async def invoke() -> CompletedMessage:
             self._check_generation()
             self._refresh_system(history)
-            messages, reasoning_keys = self._replay(history)
+            messages, reasoning_keys = outgoing_messages(
+                history, self.model, self._rejected_reasoning
+            )
             tools = self.registry.openai_tool_specs() or None
             window, headroom = context_limits(self.model, self.config, self._catalog)
             if (
@@ -867,19 +857,24 @@ class AgentRunner:
             if not reasoning_keys:
                 return await self._collect(stream(messages), on_event)
             try:
-                completed = await self._collect(stream(messages), on_event, may_reject=True)
-            except _RequestRejected as refusal:
-                await self._emit(
-                    on_event,
-                    Retrying(
-                        attempt=1, error=f"resending without earlier reasoning: {refusal}", delay=0
-                    ),
-                )
-            else:
-                self._reasoning_refusals = 0
-                return completed
+                return await self._collect(stream(messages), on_event, may_reject=True)
+            except _RequestRejected as rejected:
+                refusal = rejected.error
+            await self._emit(
+                on_event,
+                Retrying(
+                    attempt=1,
+                    error=f"resending without earlier reasoning: {refusal}",
+                    delay=0,
+                ),
+            )
             plain = [cast(ChatMessage, without_reasoning(m)) for m in messages]
-            completed = await self._collect(stream(plain), on_event)
+            try:
+                completed = await self._collect(stream(plain), on_event)
+            except ProviderError as error:
+                if error.request_rejected:
+                    raise refusal from error
+                raise
             self._reject_reasoning(reasoning_keys)
             return completed
 
@@ -940,7 +935,7 @@ class AgentRunner:
                 and isinstance(error, ProviderError)
                 and error.request_rejected
             ):
-                raise _RequestRejected(str(error)) from error
+                raise _RequestRejected(error) from error
             self._partial = self._assemble(
                 text_parts, reasoning_parts, details, calls, usage, None, model
             )

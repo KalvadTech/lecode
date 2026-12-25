@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, Required, TypedDict
 
-from lecode.providers.reasoning import complete_blocks, merge_reasoning_details
+from lecode.providers.reasoning import complete_blocks
 
 
 class TextPart(TypedDict, total=False):
@@ -168,8 +168,7 @@ async def collect(stream: AsyncIterator[StreamEvent]) -> CompletedMessage:
     arrival order.
     """
     text_parts: list[str] = []
-    reasoning_parts: list[ReasoningDelta] = []
-    details: list[dict[str, Any]] = []
+    reasoning_parts: list[str] = []
     calls: dict[int, dict[str, str]] = {}
     usage: dict[str, Any] | None = None
     finish_reason: str | None = None
@@ -179,9 +178,7 @@ async def collect(stream: AsyncIterator[StreamEvent]) -> CompletedMessage:
             if isinstance(event, TokenDelta):
                 text_parts.append(event.text)
             elif isinstance(event, ReasoningDelta):
-                reasoning_parts.append(event)
-            elif isinstance(event, ReasoningDetails):
-                details.extend(event.fragments)
+                reasoning_parts.append(event.text)
             elif isinstance(event, ToolCallDelta):
                 call = calls.setdefault(event.index, {"id": "", "name": "", "arguments": ""})
                 call["id"] += event.id
@@ -206,9 +203,7 @@ async def collect(stream: AsyncIterator[StreamEvent]) -> CompletedMessage:
     ]
     return CompletedMessage(
         content="".join(text_parts),
-        reasoning="".join(part.text for part in reasoning_parts) or None,
-        reasoning_field=reasoning_parts[-1].field if reasoning_parts else "reasoning",
-        reasoning_details=merge_reasoning_details(details),
+        reasoning="".join(reasoning_parts) or None,
         tool_calls=tool_calls,
         finish_reason=finish_reason,
         usage=usage,

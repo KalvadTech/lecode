@@ -21,7 +21,7 @@ REASONING_PAYLOADS = ("reasoning_details", "reasoning_content", "reasoning")
 #: Local bookkeeping: which model wrote the reasoning. Never sent.
 REASONING_MODEL = "reasoning_model"
 
-_STREAMED_TEXT = ("text", "summary", "data")
+_STREAMED_TEXT = ("text", "summary")
 
 
 def _continues(block: Mapping[str, Any], fragment: Mapping[str, Any]) -> bool:
@@ -31,15 +31,17 @@ def _continues(block: Mapping[str, Any], fragment: Mapping[str, Any]) -> bool:
         return False
     if block.get("id") and fragment.get("id") and block["id"] != fragment["id"]:
         return False
-    if block.get("type") == "reasoning.encrypted" and fragment.get("index") is None:
+    if block.get("type") == "reasoning.encrypted":
         return False
-    return not (block.get("signature") and any(fragment.get(key) for key in _STREAMED_TEXT))
+    if any(fragment.get(key) for key in _STREAMED_TEXT):
+        return not block.get("signature")
+    return block.get("signature") in (None, "", fragment.get("signature"))
 
 
 def merge_reasoning_details(fragments: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Reassemble streamed ``reasoning_details`` fragments into whole blocks, in order.
 
-    Text already closed by a signature is never extended: what follows is a new block.
+    Encrypted blocks arrive whole, and a signature closes its block: neither is extended.
     """
     blocks: list[dict[str, Any]] = []
     for fragment in fragments:
@@ -53,10 +55,7 @@ def merge_reasoning_details(fragments: Iterable[Mapping[str, Any]]) -> list[dict
                 continue
             if key in _STREAMED_TEXT:
                 block[key] = (block.get(key) or "") + value
-            elif key == "signature":
-                if value != block.get(key):
-                    block[key] = (block.get(key) or "") + value
-            elif block.get(key) is None:
+            elif not block.get(key):
                 block[key] = value
     return blocks
 
@@ -108,7 +107,7 @@ def reasoning_key(message: Mapping[str, Any]) -> str | None:
 
 def _vendor(model: str) -> str:
     vendor, slash, _ = model.lstrip("~").partition("/")
-    return vendor if slash else model
+    return vendor if slash else ""
 
 
 def outgoing_messages(
