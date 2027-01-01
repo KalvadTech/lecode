@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 
 import httpx
 import pytest
 import respx
 
-from lecode.providers.openai_compat import ChatClient, ProviderError
+from lecode.providers.openai_compat import ChatClient, ProviderError, _wire_tool_name
 from lecode.providers.retry import retry_async
 from lecode.providers.types import Done, TokenDelta, ToolCallDelta, Usage, collect
 
@@ -437,3 +438,76 @@ async def test_complete_helper_collects():
         message = await client.complete([{"role": "user", "content": "hi"}], model="m")
     assert message.content == "full answer"
     assert message.finish_reason == "stop"
+
+
+def _spec(name: str) -> dict:
+    return {"type": "function", "function": {"name": name, "description": "", "parameters": {}}}
+
+
+def _call_chunk(name: str | None = None, arguments: str | None = None, index: int = 0) -> str:
+    function = {"name": name, "arguments": arguments}
+    return _chunk({"tool_calls": [{"index": index, "id": None, "function": function}]})
+
+
+def test_wire_tool_names_are_valid_and_unique():
+    assert _wire_tool_name("read") == "read"
+    assert _wire_tool_name("mcp:codeg-mcp:ask_user") == "mcp__codeg-mcp__ask_user"
+    names = [
+        "mcp:a:b__c",
+        "mcp:a__b:c",
+        "mcp:a_:b",
+        "mcp:a:_b",
+        "mcp:a:b.c",
+        "mcp:a:b/c",
+        "mcp:a:b:c",
+        "mcp:s:" + "x" * 80,
+        "mcp:s:" + "x" * 81,
+    ]
+    wired = [_wire_tool_name(name) for name in names]
+    assert len(set(wired)) == len(names)
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) for name in wired)
+
+
+@respx.mock
+async def test_mcp_tool_names_round_trip_without_touching_history():
+    name = "mcp:codeg-mcp:ask"
+    wire = "mcp__codeg-mcp__ask"
+    route = _sse_route(_sse(_call_chunk(wire, "{}"), _chunk({}, "tool_calls"), "data: [DONE]"))
+    call = {"id": "c1", "type": "function", "function": {"name": name, "arguments": "{}"}}
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c1", "name": name, "content": "ok"},
+    ]
+    tools = [_spec("read"), _spec(name)]
+    before = json.dumps([messages, tools])
+    async with ChatClient(BASE) as client:
+        completed = await collect(client.stream_chat(messages, model="m", tools=tools))
+    payload = json.loads(route.calls.last.request.content)
+    assert [t["function"]["name"] for t in payload["tools"]] == ["read", wire]
+    assert payload["messages"][1]["tool_calls"][0]["function"]["name"] == wire
+    assert payload["messages"][2]["name"] == wire
+    assert completed.tool_calls[0]["function"] == {"name": name, "arguments": "{}"}
+    assert json.dumps([messages, tools]) == before
+
+
+@pytest.mark.parametrize(
+    ("fragments", "expected"),
+    [
+        (["mcp__s__", "ask"], "mcp:s:ask"),
+        (["mcp__s__ask", "_user"], "mcp:s:ask_user"),
+        (["mcp:s:ask"], "mcp:s:ask"),
+        (["unknown"], "unknown"),
+    ],
+)
+@pytest.mark.parametrize("arguments", [None, "{}"])
+@respx.mock
+async def test_split_tool_names_are_mapped_back(fragments, expected, arguments):
+    chunks = [_call_chunk(fragment) for fragment in fragments]
+    _sse_route(_sse(*chunks, _call_chunk(None, arguments), _chunk({}, "tool_calls")))
+    tools = [_spec("mcp:s:ask"), _spec("mcp:s:ask_user")]
+    async with ChatClient(BASE) as client:
+        completed = await collect(
+            client.stream_chat([{"role": "user", "content": "hi"}], model="m", tools=tools)
+        )
+    assert completed.tool_calls[0]["function"] == {"name": expected, "arguments": arguments or ""}

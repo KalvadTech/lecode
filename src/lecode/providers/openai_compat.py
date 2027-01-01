@@ -7,8 +7,10 @@ preset. SSE is parsed directly: lines from ``client.stream()`` are split into
 
 from __future__ import annotations
 
+import hashlib
 import json
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncIterator, Iterable
 from typing import Any, Literal
 
 import httpx
@@ -27,6 +29,10 @@ from lecode.providers.types import (
 
 #: HTTP statuses that justify an automatic retry.
 RETRYABLE_STATUSES = frozenset({408, 409, 429, 500, 502, 503, 504})
+
+#: Function names every OpenAI-compatible provider accepts.
+_WIRE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_MAX_WIRE_NAME = 64
 
 # Known structured codes. Never infer a failure category from message text.
 _SYMBOLIC_STATUSES = {
@@ -85,6 +91,84 @@ class ProviderError(Exception):
         if self.category is None and status is None and retryable:
             self.category = "upstream"
         self.retryable = retryable and self.category != "budget"
+
+
+def _wire_tool_name(name: str) -> str:
+    """A provider-safe function name: ``mcp:<server>:<tool>`` -> ``mcp__<server>__<tool>``.
+
+    Names that cannot be converted one-to-one get a hash suffix, so two tools
+    never share a wire name.
+    """
+    if _WIRE_NAME.fullmatch(name):
+        return name
+    prefix, _, rest = name.partition(":")
+    server, _, tool = rest.partition(":")
+    wire = f"mcp__{server}__{tool}"
+    if (
+        prefix == "mcp"
+        and server
+        and tool
+        and "__" not in server
+        and not server.endswith("_")
+        and not tool.startswith("_")
+        and _WIRE_NAME.fullmatch(wire)
+    ):
+        return wire
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", name.replace(":", "__"))
+    digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    return f"{safe[: _MAX_WIRE_NAME - len(digest) - 1]}_{digest}"
+
+
+def _wire_messages(messages: list[ChatMessage]) -> list[ChatMessage]:
+    """``messages`` with provider-safe tool names; the history is never mutated."""
+    wired: list[ChatMessage] = []
+    for message in messages:
+        copy = message.copy()
+        name = copy.get("name")
+        if copy.get("role") == "tool" and isinstance(name, str):
+            copy["name"] = _wire_tool_name(name)
+        elif calls := copy.get("tool_calls"):
+            copy["tool_calls"] = [
+                {
+                    **call,
+                    "function": {
+                        **call["function"],
+                        "name": _wire_tool_name(call["function"]["name"]),
+                    },
+                }
+                for call in calls
+            ]
+        wired.append(copy)
+    return wired
+
+
+class _ToolNameDecoder:
+    """Map streamed wire names back to registry names.
+
+    A name may arrive in pieces, so it is held while it could still grow into
+    a longer known name.
+    """
+
+    def __init__(self, names: Iterable[str]) -> None:
+        self._names = {_wire_tool_name(name): name for name in names}
+        self._held: dict[int, str] = {}
+
+    def feed(self, index: int, fragment: str, *, complete: bool) -> str:
+        held = self._held.pop(index, "") + fragment
+        if not held:
+            return ""
+        if not complete and any(w != held and w.startswith(held) for w in self._names):
+            self._held[index] = held
+            return ""
+        return self._names.get(held, held)
+
+    def flush(self) -> list[ToolCallDelta]:
+        deltas = [
+            ToolCallDelta(index=index, name=self._names.get(held, held))
+            for index, held in sorted(self._held.items())
+        ]
+        self._held.clear()
+        return deltas
 
 
 def _provider_error(
@@ -204,12 +288,21 @@ class ChatClient:
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": model,
-            "messages": messages,  # passed through untouched (cache_control survives)
+            "messages": _wire_messages(messages),  # other fields untouched (cache_control)
             "stream": True,
             "stream_options": {"include_usage": True},
         }
         if tools:
-            payload["tools"] = tools
+            payload["tools"] = [
+                {
+                    **tool,
+                    "function": {
+                        **tool["function"],
+                        "name": _wire_tool_name(tool["function"]["name"]),
+                    },
+                }
+                for tool in tools
+            ]
         if temperature is not None:
             payload["temperature"] = temperature
         if max_tokens is not None:
@@ -242,6 +335,7 @@ class ChatClient:
             reasoning_effort=reasoning_effort,
             extra_body=extra_body,
         )
+        names = _ToolNameDecoder(tool["function"]["name"] for tool in tools or [])
         finish_reason: str | None = None
         try:
             async with self._client.stream("POST", "/chat/completions", json=payload) as response:
@@ -322,11 +416,16 @@ class ChatClient:
                                     )
                                 ):
                                     raise TypeError("invalid stream tool call")
+                                arguments = function.get("arguments") or ""
                                 yield ToolCallDelta(
                                     index=index,
                                     id=tool_call.get("id") or "",
-                                    name=function.get("name") or "",
-                                    arguments_chunk=function.get("arguments") or "",
+                                    name=names.feed(
+                                        index,
+                                        function.get("name") or "",
+                                        complete=bool(arguments),
+                                    ),
+                                    arguments_chunk=arguments,
                                 )
                             if finish:
                                 finish_reason = finish
@@ -338,6 +437,8 @@ class ChatClient:
             raise ProviderError("malformed provider stream encoding", category="stream") from e
         except httpx.TransportError as e:
             raise ProviderError(str(e), retryable=True) from e
+        for held in names.flush():
+            yield held
         yield Done(finish_reason=finish_reason)
 
     async def complete(
