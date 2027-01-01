@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 
 from lecode.memory.recall import RecallContext
 from lecode.memory.store import resolve_project_root
+from lecode.providers.thinking import reasoning_effort
 from lecode.providers.types import CompletedMessage
 
 INPUT_BYTES = 16000
@@ -305,7 +306,7 @@ async def learn(provider, store, session, model, prefix, *, ctx, config, catalog
             request,
             model=model,
             max_tokens=output,
-            reasoning_effort=None if config.llm.thinking == "none" else config.llm.thinking,
+            reasoning_effort=reasoning_effort(config.llm.thinking, model, catalog),
         )
         if not isinstance(completed, CompletedMessage):
             reason_counts["response_schema"] += 1

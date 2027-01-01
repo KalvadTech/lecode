@@ -217,7 +217,7 @@ async def test_opt_in_compaction_promotes_exact_lasting_user_evidence(runtime):
     assert len(provider.requests) == 2
     request = provider.requests[1]
     assert request["model"] == "current-model"
-    assert request["kwargs"]["reasoning_effort"] == ctx.config.llm.thinking
+    assert request["kwargs"]["reasoning_effort"] is None  # auto, model not in the catalog
     supplied = json.loads(request["messages"][1]["content"])
     assert [m["seq"] for m in supplied["messages"]] == [1, 2]
     assert "working summary" not in request["messages"][1]["content"]

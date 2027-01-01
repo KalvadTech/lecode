@@ -14,7 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 #: Current on-disk schema version. Bump when adding a migration.
 CURRENT_SCHEMA_VERSION = 2
 
-ThinkingLevel = Literal["none", "low", "medium", "high"]
+#: ``auto`` is the model's own default from the live catalog.
+ThinkingLevel = Literal["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
 AuthPolicy = Literal["auto", "required", "none"]
 PermissionMode = Literal["readonly", "yolo"]
 
@@ -41,7 +42,7 @@ class LlmConfig(BaseModel):
     model: str = "deepseek/deepseek-v4-flash"
     api_key: str | None = None
     base_url: str | None = None
-    thinking: ThinkingLevel = "medium"
+    thinking: ThinkingLevel = "auto"
     # Run-only headers from --header; excluded from the config schema and serialization.
     _cli_headers: dict[str, str] = PrivateAttr(default_factory=dict)
     connect_timeout_s: float = 10.0

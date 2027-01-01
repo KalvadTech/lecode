@@ -48,7 +48,7 @@ schema_version = 1
 # provider = "openrouter"
 # model = "deepseek/deepseek-v4-flash"
 # api_key = "sk-or-..."            # or use the OPENROUTER_API_KEY env var
-# thinking = "medium"              # none | low | medium | high
+# thinking = "auto"                # auto | none | minimal | low | medium | high | xhigh | max
 # auth_policy = "auto"             # auto | required | none
 """
 
