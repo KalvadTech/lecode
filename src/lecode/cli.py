@@ -67,6 +67,7 @@ from lecode.hooks import (
     dispatcher_from_config,
 )
 from lecode.hooks import STOP as HOOK_STOP
+from lecode.logfile import init_log_file
 from lecode.memory.store import resolve_project_root
 from lecode.providers import ProviderError, build_client, resolve_provider
 from lecode.providers.budget import BudgetedProvider
@@ -1443,6 +1444,8 @@ def callback(
     """lecode — minimalist terminal AI coding agent."""
     if no_project_config:
         os.environ[NO_PROJECT_CONFIG_ENV_VAR] = "1"
+    if warning := init_log_file():
+        typer.echo(f"warning: {warning}", err=True)
     headers = _parse_headers(header)
     output = _RunOutput(model=model) if output_format == "json" else None
     try:

@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
+import time
+import uuid
 from collections.abc import AsyncIterator, Iterable
 from typing import Any, Literal
 
@@ -26,6 +29,8 @@ from lecode.providers.types import (
     Usage,
     collect,
 )
+
+log = logging.getLogger(__name__)
 
 #: HTTP statuses that justify an automatic retry.
 RETRYABLE_STATUSES = frozenset({408, 409, 429, 500, 502, 503, 504})
@@ -273,6 +278,7 @@ class ChatClient:
         if timeout is None:
             timeout = httpx.Timeout(30.0, connect=10.0, read=300.0)
         self.base_url = base_url.rstrip("/")
+        self._api_key = api_key
         #: Merged into every request payload (per-call extra_body wins).
         self._default_extra_body = dict(default_extra_body or {})
         self._client = httpx.AsyncClient(
@@ -290,6 +296,20 @@ class ChatClient:
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    def _log_failure(self, request_id: str, error: ProviderError, cause: object = None) -> None:
+        body = error.body or str(error)
+        if self._api_key:
+            body = body.replace(self._api_key, "[redacted]")
+        log.debug(
+            "request %s failed: status=%s category=%s retryable=%s cause=%s body=%s",
+            request_id,
+            error.status,
+            error.category,
+            error.retryable,
+            type(cause).__name__ if cause is not None else None,
+            body,
+        )
 
     def _chat_payload(
         self,
@@ -352,6 +372,18 @@ class ChatClient:
             extra_body=extra_body,
         )
         names = _ToolNameDecoder(tool["function"]["name"] for tool in tools or [])
+        request_id = uuid.uuid4().hex[:8]
+        started = time.monotonic()
+        log.debug(
+            "request %s: url=%s model=%s messages=%d max_tokens=%s thinking=%s tools=%s",
+            request_id,
+            self.base_url,
+            model,
+            len(messages),
+            max_tokens,
+            reasoning_effort,
+            json.dumps([tool["function"]["name"] for tool in payload.get("tools", [])]),
+        )
         finish_reason: str | None = None
         try:
             async with self._client.stream("POST", "/chat/completions", json=payload) as response:
@@ -449,10 +481,23 @@ class ChatClient:
                         raise ProviderError(
                             "malformed provider stream event", category="stream"
                         ) from e
+        except ProviderError as e:
+            self._log_failure(request_id, e, e.__cause__)
+            raise
         except httpx.DecodingError as e:
-            raise ProviderError("malformed provider stream encoding", category="stream") from e
+            error = ProviderError("malformed provider stream encoding", category="stream")
+            self._log_failure(request_id, error, e)
+            raise error from e
         except httpx.TransportError as e:
-            raise ProviderError(str(e), retryable=True) from e
+            error = ProviderError(str(e), retryable=True)
+            self._log_failure(request_id, error, e)
+            raise error from e
+        log.debug(
+            "request %s done: finish=%s duration=%.2fs",
+            request_id,
+            finish_reason,
+            time.monotonic() - started,
+        )
         for held in names.flush():
             yield held
         yield Done(finish_reason=finish_reason)

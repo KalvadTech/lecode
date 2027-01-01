@@ -315,3 +315,14 @@ Metrics: `lecode.turns`, `lecode.turn.duration_s`, `lecode.tokens.input`,
 `lecode.tokens.output`, `lecode.cost_usd`, `lecode.tool_calls`,
 `lecode.tool.duration_s` (all tagged by model / tool / stop reason). Sentry
 receives provider and tool errors with `send_default_pii = false`.
+
+## Diagnostic log
+
+Set `LECODE_LOG_FILE=<path>` to append provider and MCP client diagnostics to
+a file. It works in every mode, including `--acp`. Off by default.
+
+It records each model request (model, tool names, `max_tokens`, thinking
+level, message count), each failure (HTTP status and the full error body), and
+MCP connections. Messages sent to the model and its answers are not logged.
+API keys and URL query strings are redacted, but an error body can still quote
+part of a prompt, so the file is set to mode `0600`. It is never rotated.
