@@ -511,3 +511,30 @@ async def test_split_tool_names_are_mapped_back(fragments, expected, arguments):
             client.stream_chat([{"role": "user", "content": "hi"}], model="m", tools=tools)
         )
     assert completed.tool_calls[0]["function"] == {"name": expected, "arguments": arguments or ""}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        (
+            {"provider_name": "Mistral", "raw": '{"message":\n "bad tool name"}'},
+            'Provider returned error (Mistral: {"message": "bad tool name"})',
+        ),
+        ({"raw": {"message": "bad"}}, 'Provider returned error ({"message": "bad"})'),
+        ({"provider_name": "Mistral"}, "Provider returned error (Mistral)"),
+        ({"raw": "x" * 600}, f"Provider returned error ({'x' * 500}...)"),
+        ({"provider_name": 1, "raw": None}, "Provider returned error"),
+    ],
+)
+@respx.mock
+async def test_errors_show_the_upstream_reason(stream, metadata, expected):
+    error = {"code": 400, "message": "Provider returned error", "metadata": metadata}
+    if stream:
+        _sse_route(_sse("data: " + json.dumps({"error": error})))
+    else:
+        respx.post(CHAT_URL).respond(400, json={"error": error})
+    async with ChatClient(BASE) as client:
+        with pytest.raises(ProviderError) as excinfo:
+            await _collect_once(client)
+    assert str(excinfo.value) == expected

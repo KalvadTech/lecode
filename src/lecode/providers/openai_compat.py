@@ -33,6 +33,7 @@ RETRYABLE_STATUSES = frozenset({408, 409, 429, 500, 502, 503, 504})
 #: Function names every OpenAI-compatible provider accepts.
 _WIRE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _MAX_WIRE_NAME = 64
+_MAX_ERROR_DETAIL = 500
 
 # Known structured codes. Never infer a failure category from message text.
 _SYMBOLIC_STATUSES = {
@@ -171,6 +172,19 @@ class _ToolNameDecoder:
         return deltas
 
 
+def _error_detail(metadata: dict[str, Any]) -> str:
+    """OpenRouter's upstream provider name and raw reason, on one short line."""
+    raw = metadata.get("raw")
+    if isinstance(raw, dict | list):
+        raw = json.dumps(raw)
+    reason = " ".join(raw.split()) if isinstance(raw, str) else ""
+    if len(reason) > _MAX_ERROR_DETAIL:
+        reason = reason[:_MAX_ERROR_DETAIL] + "..."
+    provider = metadata.get("provider_name")
+    provider = provider if isinstance(provider, str) else ""
+    return ": ".join(part for part in (provider, reason) if part)
+
+
 def _provider_error(
     error: Any, *, status: int | None, body: str, stream: bool = False
 ) -> ProviderError:
@@ -194,6 +208,8 @@ def _provider_error(
     message = error.get("message") or (
         "provider stream error" if stream else body or f"HTTP {status}"
     )
+    if detail := _error_detail(metadata):
+        message = f"{message} ({detail})"
     return ProviderError(
         str(message),
         status=status,
