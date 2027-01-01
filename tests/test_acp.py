@@ -536,7 +536,7 @@ async def test_open_sends_commands_usage_and_config_options(env: Path) -> None:
     assert options["model"].current_value == "deepseek/deepseek-v4-flash"
     assert "openai/gpt-4o" in {o.value for o in options["model"].options}
     assert options["model"].category == "model"
-    assert options["thinking"].current_value == "medium"
+    assert options["thinking"].current_value == "auto"
     commands = client.of(AvailableCommandsUpdate)[0].available_commands
     assert {c.name for c in commands} == {"compact", "mode", "status", "greet"}
     usage = client.of(UsageUpdate)[0]
@@ -959,3 +959,45 @@ async def test_mode_changes_keep_the_option_in_step(env: Path) -> None:
         _option(u.config_options, "mode").current_value for u in client.of(ConfigOptionUpdate)
     ]
     assert updates == ["readonly", "yolo"]
+
+
+async def test_thinking_options_follow_the_model(env: Path) -> None:
+    from lecode.providers.catalog import Catalog, ReasoningInfo
+
+    first, second = sample_catalog().all()[:2]
+    flash = first.model_copy(
+        update={
+            "reasoning": ReasoningInfo(
+                efforts=["max", "high", "low"], default_effort="high", mandatory=True
+            )
+        }
+    )
+    provider = AcpProvider([{"text": "ok"}])
+    config = Config()
+    config.llm.model = second.id
+    agent = _agent(provider, config)
+
+    async def catalog(_: Config) -> Catalog:
+        return Catalog([flash, second])
+
+    agent._catalog_loader = catalog
+    async with _connect(agent, RecordingClient()) as conn:
+        session = await conn.new_session(cwd=str(env))
+        await conn.set_config_option(
+            config_id="thinking", session_id=session.session_id, value="medium"
+        )
+        response = await conn.set_config_option(
+            config_id="model", session_id=session.session_id, value=flash.id
+        )
+        thinking = _option(response.config_options, "thinking")
+        assert thinking.current_value == "auto"
+        assert [o.value for o in thinking.options] == ["auto", "low", "high", "max"]
+        # Clients may resend a saved level the model does not list; it stays visible.
+        response = await conn.set_config_option(
+            config_id="thinking", session_id=session.session_id, value="medium"
+        )
+        thinking = _option(response.config_options, "thinking")
+        assert thinking.current_value == "medium"
+        assert "medium" in [o.value for o in thinking.options]
+        await conn.prompt(session_id=session.session_id, prompt=_prompt("hi"))
+    assert provider.requests[0]["kwargs"]["reasoning_effort"] == "medium"

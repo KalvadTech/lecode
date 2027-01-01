@@ -1332,7 +1332,7 @@ def callback(
     model: Annotated[str | None, typer.Option("--model", help="Model id.")] = None,
     thinking: Annotated[
         ThinkingLevel | None,
-        typer.Option("--thinking", help="Reasoning effort: none | low | medium | high."),
+        typer.Option("--thinking", help="Reasoning effort; auto is the model's default."),
     ] = None,
     header: Annotated[
         list[str] | None, typer.Option("--header", help="HTTP header 'Name: value' (repeatable).")

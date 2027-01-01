@@ -34,7 +34,7 @@ def test_defaults_validate_from_empty():
     config = Config.model_validate({})
     assert config.schema_version == 2
     assert config.llm.provider == "openrouter"
-    assert config.llm.thinking == "medium"
+    assert config.llm.thinking == "auto"
     assert config.llm.auth_policy == "auto"
     assert config.llm.tls_verify is True
     assert config.llm.system_prompt.style == "minimal"

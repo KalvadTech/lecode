@@ -21,9 +21,13 @@ The API key resolution chain is: `--api-key` > provider env var
 > `[llm].api_key` in the config file. If you store the key in the file, keep
 it owner-only (`chmod 600`); `lecode --setup` does that for you.
 
-`--thinking none|low|medium|high` overrides reasoning effort for one run in
-interactive (including resume), headless, loop, and chain modes. `none` omits
-the reasoning-effort field, leaving the provider's default behavior in effect.
+`--thinking auto|none|minimal|low|medium|high|xhigh|max` overrides reasoning effort for one run in
+interactive (including resume), headless, loop, and chain modes. `auto`
+uses the model's own default from the live catalog, and sends nothing when the
+catalog has none. `none` turns thinking off for models that allow it; for
+models that always think, or that the catalog does not describe, the field is
+left out. Other levels are sent as given, even if the catalog does not list
+them for the model.
 
 Repeat `--header 'Name: value'` to supply HTTP headers for that run's chat and
 catalog requests, for example
@@ -45,7 +49,7 @@ header value. Run headers are never written to config or session files.
 | `model` | `"deepseek/deepseek-v4-flash"` | default model id |
 | `api_key` | unset | provider key (env vars preferred) |
 | `base_url` | unset | override the provider's endpoint |
-| `thinking` | `"medium"` | `none` \| `low` \| `medium` \| `high` |
+| `thinking` | `"auto"` | `auto` (the model's default) \| `none` \| `minimal` \| `low` \| `medium` \| `high` \| `xhigh` \| `max` |
 | `connect_timeout_s` | `10.0` | HTTP connect timeout |
 | `read_timeout_s` | `300.0` | HTTP read (streaming) timeout |
 | `auth_policy` | `"auto"` | `auto` \| `required` \| `none` — fail when no key found |

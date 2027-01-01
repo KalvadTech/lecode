@@ -333,6 +333,7 @@ async def test_resume_delete_flag_completes_session_targets(tmp_path, monkeypatc
 async def test_literal_argument_pickers(tmp_path, monkeypatch):
     app = _make_arg_app(tmp_path, monkeypatch)
     assert [c.text for c in await _complete(app._completer, "/thinking ")] == [
+        "auto ",
         "none ",
         "low ",
         "medium ",

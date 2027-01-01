@@ -36,6 +36,7 @@ from lecode.providers.budget import BudgetedProvider, CostLimitError
 from lecode.providers.catalog import AmbiguousModelError, Catalog, ModelNotFoundError
 from lecode.providers.openai_compat import ProviderError
 from lecode.providers.retry import retry_async
+from lecode.providers.thinking import reasoning_effort
 from lecode.providers.types import (
     ChatMessage,
     ChatProvider,
@@ -789,8 +790,8 @@ class AgentRunner:
     async def _stream_turn(
         self, history: list[ChatMessage], on_event: OnEvent | None, source_version: tuple | None
     ) -> CompletedMessage:
-        thinking = self.config.llm.thinking
-        reasoning_effort = None if thinking == "none" else thinking
+        catalog = self._catalog or self.ctx.catalog  # child runners only get the context one
+        effort = reasoning_effort(self.config.llm.thinking, self.model, catalog)
 
         async def invoke() -> CompletedMessage:
             self._check_generation()
@@ -818,7 +819,7 @@ class AgentRunner:
                 history,
                 model=self.model,
                 tools=tools,
-                reasoning_effort=reasoning_effort,
+                reasoning_effort=effort,
                 max_tokens=headroom,
             )
             return await self._collect(stream, on_event)
