@@ -11,6 +11,8 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, Required, TypedDict
 
+from lecode.providers.reasoning import complete_blocks
+
 
 class TextPart(TypedDict, total=False):
     type: Required[Literal["text"]]
@@ -60,6 +62,10 @@ class ChatMessage(TypedDict, total=False):
     tool_calls: list[ToolCallDict]
     tool_call_id: str  # for role="tool" results
     name: str
+    reasoning: str
+    reasoning_content: str
+    reasoning_details: list[dict[str, Any]]
+    reasoning_model: str  # local only: the model that wrote the reasoning
 
 
 class ChatProvider(Protocol):
@@ -88,6 +94,15 @@ class TokenDelta:
 @dataclass(frozen=True)
 class ReasoningDelta:
     text: str
+    #: The wire field it arrived in; the same field carries it back.
+    field: Literal["reasoning", "reasoning_content"] = "reasoning"
+
+
+@dataclass(frozen=True)
+class ReasoningDetails:
+    """Streamed fragments of structured (possibly signed or encrypted) reasoning."""
+
+    fragments: list[dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -111,7 +126,7 @@ class Done:
 
 
 #: Everything a chat stream can yield.
-StreamEvent = TokenDelta | ReasoningDelta | ToolCallDelta | Usage | Done
+StreamEvent = TokenDelta | ReasoningDelta | ReasoningDetails | ToolCallDelta | Usage | Done
 
 
 @dataclass
@@ -121,13 +136,26 @@ class CompletedMessage:
     role: str = "assistant"
     content: str = ""
     reasoning: str | None = None
+    reasoning_field: Literal["reasoning", "reasoning_content"] = "reasoning"
+    reasoning_details: list[dict[str, Any]] = field(default_factory=list)
     tool_calls: list[ToolCallDict] = field(default_factory=list)
     finish_reason: str | None = None
     usage: dict[str, Any] | None = None
+    model: str = ""
 
     def as_message(self) -> ChatMessage:
-        """Render as a message dict suitable for appending to the history."""
+        """Render as a message dict suitable for appending to the history.
+
+        The reasoning goes along only when ``model`` says who wrote it.
+        """
         message: ChatMessage = {"role": self.role, "content": self.content or None}
+        if self.model:
+            if details := complete_blocks(self.reasoning_details, self.model):
+                message["reasoning_details"] = details
+                message["reasoning_model"] = self.model
+            elif self.reasoning and not self.reasoning_details:
+                message[self.reasoning_field] = self.reasoning
+                message["reasoning_model"] = self.model
         if self.tool_calls:
             message["tool_calls"] = self.tool_calls
         return message
