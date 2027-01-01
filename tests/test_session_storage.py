@@ -733,7 +733,7 @@ def test_lock_holder_reports_pid_while_held(store):
     assert store.lock_holder(s.id) is None
 
 
-@pytest.mark.parametrize("kind", ["worker_inbox", "provider_usage"])
+@pytest.mark.parametrize("kind", ["worker_inbox", "provider_usage", "rename"])
 def test_worker_inbox_does_not_invalidate_model_sources(store, session, kind):
     version = store.source_version(session, include_worker_events=False)
     store.append_event(session, kind, {"id": "queued", "text": "next turn"})

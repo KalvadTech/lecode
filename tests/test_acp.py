@@ -664,6 +664,34 @@ async def test_first_prompt_titles_the_session(env: Path) -> None:
     assert usage.used == 50 and usage.cost is not None and usage.cost.amount > 0
 
 
+async def test_title_arriving_mid_answer_keeps_the_answer(env: Path) -> None:
+    client = RecordingClient()
+
+    streaming = asyncio.Event()
+
+    class TitleFirst(AcpProvider):
+        async def complete(self, *args: Any, **kwargs: Any) -> CompletedMessage:
+            await streaming.wait()
+            return await super().complete(*args, **kwargs)
+
+        async def _stream(self, entry: Any) -> AsyncIterator[Any]:
+            streaming.set()
+            async with asyncio.timeout(5):
+                while not client.of(SessionInfoUpdate):
+                    await asyncio.sleep(0)
+            async for event in super()._stream(entry):
+                yield event
+
+    provider = TitleFirst([{"text": "the answer"}], title="Fix login bug")
+    async with _connect(_agent(provider), client) as conn:
+        session = await conn.new_session(cwd=str(env))
+        await conn.prompt(session_id=session.session_id, prompt=_prompt("hi"))
+    assert client.text() == "the answer"
+    store = SessionStore()
+    messages = store.load_for_model(store.open(session.session_id))
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+
+
 async def test_load_session_is_not_retitled(env: Path) -> None:
     store = SessionStore()
     named = store.create("kept-name", str(env))

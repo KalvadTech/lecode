@@ -915,8 +915,8 @@ class SessionStore:
                 for line in source:
                     record = parse_record(line.decode("utf-8"))
                     if isinstance(record, EventRecord):
-                        if record.kind == "provider_usage":
-                            continue  # Billing metadata cannot change the model's context.
+                        if record.kind in {"provider_usage", "rename"}:
+                            continue  # Billing and titles cannot change the model's context.
                         if not include_derivations and record.kind in {"compact", "memory_usage"}:
                             continue
                         if not include_worker_events and record.kind in {
