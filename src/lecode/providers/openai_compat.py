@@ -7,8 +7,13 @@ preset. SSE is parsed directly: lines from ``client.stream()`` are split into
 
 from __future__ import annotations
 
+import hashlib
 import json
-from collections.abc import AsyncIterator
+import logging
+import re
+import time
+import uuid
+from collections.abc import AsyncIterator, Iterable
 from typing import Any, Literal
 
 import httpx
@@ -25,8 +30,15 @@ from lecode.providers.types import (
     collect,
 )
 
+log = logging.getLogger(__name__)
+
 #: HTTP statuses that justify an automatic retry.
 RETRYABLE_STATUSES = frozenset({408, 409, 429, 500, 502, 503, 504})
+
+#: Function names every OpenAI-compatible provider accepts.
+_WIRE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_MAX_WIRE_NAME = 64
+_MAX_ERROR_DETAIL = 500
 
 # Known structured codes. Never infer a failure category from message text.
 _SYMBOLIC_STATUSES = {
@@ -87,6 +99,97 @@ class ProviderError(Exception):
         self.retryable = retryable and self.category != "budget"
 
 
+def _wire_tool_name(name: str) -> str:
+    """A provider-safe function name: ``mcp:<server>:<tool>`` -> ``mcp__<server>__<tool>``.
+
+    Names that cannot be converted one-to-one get a hash suffix, so two tools
+    never share a wire name.
+    """
+    if _WIRE_NAME.fullmatch(name):
+        return name
+    prefix, _, rest = name.partition(":")
+    server, _, tool = rest.partition(":")
+    wire = f"mcp__{server}__{tool}"
+    if (
+        prefix == "mcp"
+        and server
+        and tool
+        and "__" not in server
+        and not server.endswith("_")
+        and not tool.startswith("_")
+        and _WIRE_NAME.fullmatch(wire)
+    ):
+        return wire
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", name.replace(":", "__"))
+    digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+    return f"{safe[: _MAX_WIRE_NAME - len(digest) - 1]}_{digest}"
+
+
+def _wire_messages(messages: list[ChatMessage]) -> list[ChatMessage]:
+    """``messages`` with provider-safe tool names; the history is never mutated."""
+    wired: list[ChatMessage] = []
+    for message in messages:
+        copy = message.copy()
+        name = copy.get("name")
+        if copy.get("role") == "tool" and isinstance(name, str):
+            copy["name"] = _wire_tool_name(name)
+        elif calls := copy.get("tool_calls"):
+            copy["tool_calls"] = [
+                {
+                    **call,
+                    "function": {
+                        **call["function"],
+                        "name": _wire_tool_name(call["function"]["name"]),
+                    },
+                }
+                for call in calls
+            ]
+        wired.append(copy)
+    return wired
+
+
+class _ToolNameDecoder:
+    """Map streamed wire names back to registry names.
+
+    A name may arrive in pieces, so it is held while it could still grow into
+    a longer known name.
+    """
+
+    def __init__(self, names: Iterable[str]) -> None:
+        self._names = {_wire_tool_name(name): name for name in names}
+        self._held: dict[int, str] = {}
+
+    def feed(self, index: int, fragment: str, *, complete: bool) -> str:
+        held = self._held.pop(index, "") + fragment
+        if not held:
+            return ""
+        if not complete and any(w != held and w.startswith(held) for w in self._names):
+            self._held[index] = held
+            return ""
+        return self._names.get(held, held)
+
+    def flush(self) -> list[ToolCallDelta]:
+        deltas = [
+            ToolCallDelta(index=index, name=self._names.get(held, held))
+            for index, held in sorted(self._held.items())
+        ]
+        self._held.clear()
+        return deltas
+
+
+def _error_detail(metadata: dict[str, Any]) -> str:
+    """OpenRouter's upstream provider name and raw reason, on one short line."""
+    raw = metadata.get("raw")
+    if isinstance(raw, dict | list):
+        raw = json.dumps(raw)
+    reason = " ".join(raw.split()) if isinstance(raw, str) else ""
+    if len(reason) > _MAX_ERROR_DETAIL:
+        reason = reason[:_MAX_ERROR_DETAIL] + "..."
+    provider = metadata.get("provider_name")
+    provider = provider if isinstance(provider, str) else ""
+    return ": ".join(part for part in (provider, reason) if part)
+
+
 def _provider_error(
     error: Any, *, status: int | None, body: str, stream: bool = False
 ) -> ProviderError:
@@ -110,6 +213,8 @@ def _provider_error(
     message = error.get("message") or (
         "provider stream error" if stream else body or f"HTTP {status}"
     )
+    if detail := _error_detail(metadata):
+        message = f"{message} ({detail})"
     return ProviderError(
         str(message),
         status=status,
@@ -173,6 +278,7 @@ class ChatClient:
         if timeout is None:
             timeout = httpx.Timeout(30.0, connect=10.0, read=300.0)
         self.base_url = base_url.rstrip("/")
+        self._api_key = api_key
         #: Merged into every request payload (per-call extra_body wins).
         self._default_extra_body = dict(default_extra_body or {})
         self._client = httpx.AsyncClient(
@@ -191,6 +297,20 @@ class ChatClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    def _log_failure(self, request_id: str, error: ProviderError, cause: object = None) -> None:
+        body = error.body or str(error)
+        if self._api_key:
+            body = body.replace(self._api_key, "[redacted]")
+        log.debug(
+            "request %s failed: status=%s category=%s retryable=%s cause=%s body=%s",
+            request_id,
+            error.status,
+            error.category,
+            error.retryable,
+            type(cause).__name__ if cause is not None else None,
+            body,
+        )
+
     def _chat_payload(
         self,
         messages: list[ChatMessage],
@@ -204,12 +324,21 @@ class ChatClient:
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": model,
-            "messages": messages,  # passed through untouched (cache_control survives)
+            "messages": _wire_messages(messages),  # other fields untouched (cache_control)
             "stream": True,
             "stream_options": {"include_usage": True},
         }
         if tools:
-            payload["tools"] = tools
+            payload["tools"] = [
+                {
+                    **tool,
+                    "function": {
+                        **tool["function"],
+                        "name": _wire_tool_name(tool["function"]["name"]),
+                    },
+                }
+                for tool in tools
+            ]
         if temperature is not None:
             payload["temperature"] = temperature
         if max_tokens is not None:
@@ -241,6 +370,19 @@ class ChatClient:
             max_tokens=max_tokens,
             reasoning_effort=reasoning_effort,
             extra_body=extra_body,
+        )
+        names = _ToolNameDecoder(tool["function"]["name"] for tool in tools or [])
+        request_id = uuid.uuid4().hex[:8]
+        started = time.monotonic()
+        log.debug(
+            "request %s: url=%s model=%s messages=%d max_tokens=%s thinking=%s tools=%s",
+            request_id,
+            self.base_url,
+            model,
+            len(messages),
+            max_tokens,
+            reasoning_effort,
+            json.dumps([tool["function"]["name"] for tool in payload.get("tools", [])]),
         )
         finish_reason: str | None = None
         try:
@@ -322,11 +464,16 @@ class ChatClient:
                                     )
                                 ):
                                     raise TypeError("invalid stream tool call")
+                                arguments = function.get("arguments") or ""
                                 yield ToolCallDelta(
                                     index=index,
                                     id=tool_call.get("id") or "",
-                                    name=function.get("name") or "",
-                                    arguments_chunk=function.get("arguments") or "",
+                                    name=names.feed(
+                                        index,
+                                        function.get("name") or "",
+                                        complete=bool(arguments),
+                                    ),
+                                    arguments_chunk=arguments,
                                 )
                             if finish:
                                 finish_reason = finish
@@ -334,10 +481,25 @@ class ChatClient:
                         raise ProviderError(
                             "malformed provider stream event", category="stream"
                         ) from e
+        except ProviderError as e:
+            self._log_failure(request_id, e, e.__cause__)
+            raise
         except httpx.DecodingError as e:
-            raise ProviderError("malformed provider stream encoding", category="stream") from e
+            error = ProviderError("malformed provider stream encoding", category="stream")
+            self._log_failure(request_id, error, e)
+            raise error from e
         except httpx.TransportError as e:
-            raise ProviderError(str(e), retryable=True) from e
+            error = ProviderError(str(e), retryable=True)
+            self._log_failure(request_id, error, e)
+            raise error from e
+        log.debug(
+            "request %s done: finish=%s duration=%.2fs",
+            request_id,
+            finish_reason,
+            time.monotonic() - started,
+        )
+        for held in names.flush():
+            yield held
         yield Done(finish_reason=finish_reason)
 
     async def complete(

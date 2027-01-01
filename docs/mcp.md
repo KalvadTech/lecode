@@ -105,6 +105,12 @@ pattern = "*"
 
 Rule targets for MCP tools are the canonical `mcp:<server>:<tool>` name.
 
+Many providers refuse colons in tool names, so requests carry
+`mcp__<server>__<tool>` instead. Names with other special characters, or
+longer than 64 characters, are shortened and get a hash suffix. lecode maps
+them back before permission checks: always use the colon form in rules and
+`--allowed-tools`.
+
 ## Failure behavior
 
 - Connecting happens at session start with a ~10s per-server budget; a broken
