@@ -412,7 +412,11 @@ class McpManager:
                 for full in deferred_here:
                     del self._deferred[full]
                 continue
-            current = {f"{prefix}{tool.name}": tool for tool in server.tools}
+            current = {
+                full: tool
+                for tool in server.tools
+                if self._registry.permits(full := f"{prefix}{tool.name}")
+            }
             for full in deferred_here - set(current):
                 del self._deferred[full]  # the server dropped the tool
             for full, tooldef in current.items():

@@ -66,6 +66,19 @@ class Modalities(BaseModel):
     output: list[str]
 
 
+class ReasoningInfo(BaseModel):
+    """What the endpoint says about a model's thinking."""
+
+    supported: bool = True
+    #: Accepted effort levels; None when the endpoint does not list them.
+    efforts: list[str] | None = None
+    default_effort: str | None = None
+    #: False when the model only thinks on request.
+    default_enabled: bool = True
+    #: True when thinking cannot be turned off.
+    mandatory: bool = False
+
+
 class ModelInfo(BaseModel):
     id: str
     name: str
@@ -75,6 +88,8 @@ class ModelInfo(BaseModel):
     modalities: Modalities
     supports_tools: bool = True
     supports_reasoning: bool = False
+    #: None when the endpoint says nothing about thinking.
+    reasoning: ReasoningInfo | None = None
     #: Release date as a unix timestamp (OpenRouter's ``created``); None if unknown.
     created: int | None = None
 

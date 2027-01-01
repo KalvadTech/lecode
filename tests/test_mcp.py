@@ -254,6 +254,20 @@ async def test_allowed_tools_filters_mcp_tools(tmp_path, monkeypatch, allowed, e
         await manager.shutdown()
 
 
+@pytest.mark.parametrize("name", ["mcp:test:echo", "mcp__test__echo"])
+async def test_tools_config_filters_mcp_tools(tmp_path, monkeypatch, name):
+    monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    config = mcp_config()
+    config.tools.enabled = {name: False}
+    runtime = build_runtime(config, tmp_path)
+    manager = await attach_mcp(runtime.registry, runtime.ctx)
+    try:
+        assert manager.status()[0].tools > 0
+        assert "mcp:test:echo" not in runtime.registry.names()
+    finally:
+        await manager.shutdown()
+
+
 async def test_dispatch_denied_in_readonly_mode(tmp_path, monkeypatch):
     monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
     runtime = build_runtime(mcp_config(), tmp_path, read_only=True)

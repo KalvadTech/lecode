@@ -38,7 +38,7 @@ You are a careful code reviewer. …
   main agent.
 - **Subagents** (`mode: subagent|all`) are invocable mid-turn via the `task`
   tool or an `@mention` in the prompt.
-- The `permission` overlay narrows only: a `deny` is unbypassable,
+- The `permission` overlay narrows only: a `deny` always wins,
   `denied_tools` always deny, and the overlay's rules/mode can never grant
   more than the global config.
 

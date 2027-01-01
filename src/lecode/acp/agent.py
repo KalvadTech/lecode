@@ -77,6 +77,7 @@ from lecode.multimodal import describe_content
 from lecode.permission.checker import ApprovalDecision, PermissionChecker
 from lecode.providers import ProviderError
 from lecode.providers.catalog import AmbiguousModelError, Catalog, ModelNotFoundError
+from lecode.providers.thinking import ALL_LEVELS, thinking_levels
 from lecode.providers.types import ChatMessage
 from lecode.session.compaction import COMPACT_KEEP_TAIL, compact_session
 from lecode.session.naming import auto_name, unique_name
@@ -328,7 +329,9 @@ class LecodeAcpAgent:
             live.config.llm.model = model
             live.runner.model = model
             live.store.set_model(live.session, model)
-        elif config_id == mapping.THINKING_OPTION and value in mapping.THINKING_LEVELS:
+            if live.config.llm.thinking not in thinking_levels(model, catalog):
+                live.config.llm.thinking = "auto"
+        elif config_id == mapping.THINKING_OPTION and value in ALL_LEVELS:
             live.config.llm.thinking = value
         else:
             raise RequestError.invalid_params(
@@ -427,7 +430,12 @@ class LecodeAcpAgent:
         allowed = self._allowed_modes()
         modes = [(m.id, m.name, m.description) for m in MODES if m.id in allowed]
         return mapping.config_options(
-            live.mode, modes, live.runner.model, models, live.config.llm.thinking
+            live.mode,
+            modes,
+            live.runner.model,
+            models,
+            live.config.llm.thinking,
+            thinking_levels(live.runner.model, catalog),
         )
 
     def _commands(self, live: _LiveSession) -> list[tuple[str, str, str | None]]:

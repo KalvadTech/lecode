@@ -15,6 +15,7 @@ from lecode.providers.types import (
     CompletedMessage,
     Done,
     ReasoningDelta,
+    ReasoningDetails,
     StreamEvent,
     TokenDelta,
     ToolCallDelta,
@@ -25,8 +26,11 @@ from lecode.providers.types import (
 #: One scripted turn. Keys (all optional):
 #:   text: str | list[str]           — token chunks
 #:   reasoning: str | list[str]      — reasoning chunks
+#:   reasoning_field: str            — wire field of the chunks (default "reasoning")
+#:   reasoning_details: list[dict]   — streamed one fragment per event
 #:   tool_calls: [{id, name, arguments}]  — arguments is a JSON string
 #:   error: ProviderError            — raised instead of streaming
+#:   interrupt: BaseException        — raised after the deltas, before usage/Done
 #:   usage: dict                     — usage event before Done
 #:   finish_reason: str              — default: "tool_calls" / "stop"
 ScriptEntry = dict[str, Any]
@@ -132,7 +136,9 @@ class FakeProvider:
         if error is not None:
             raise error
         for text in _as_list(entry.get("reasoning")):
-            yield ReasoningDelta(text=text)
+            yield ReasoningDelta(text=text, field=entry.get("reasoning_field", "reasoning"))
+        for fragment in entry.get("reasoning_details") or []:
+            yield ReasoningDetails(fragments=[fragment])
         for text in _as_list(entry.get("text")):
             yield TokenDelta(text=text)
         for index, call in enumerate(entry.get("tool_calls") or []):
@@ -146,6 +152,8 @@ class FakeProvider:
             # arguments in two chunks, split mid-token, to exercise accumulation
             yield ToolCallDelta(index=index, arguments_chunk=arguments[:midpoint])
             yield ToolCallDelta(index=index, arguments_chunk=arguments[midpoint:])
+        if interrupt := entry.get("interrupt"):
+            raise interrupt
         if usage := entry.get("usage"):
             yield Usage(usage=usage)
         default_finish = "tool_calls" if entry.get("tool_calls") else "stop"

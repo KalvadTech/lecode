@@ -35,14 +35,15 @@ class WriteTool(Tool):
         except OSError:
             old = ""
         try:
+            encoded = content.encode("utf-8")
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.parent / f".{path.name}.{uuid.uuid4().hex[:8]}.tmp"
-            tmp.write_text(content, encoding="utf-8")
+            tmp.write_bytes(encoded)
             os.replace(tmp, path)
-        except OSError as e:
+        except (OSError, UnicodeEncodeError) as e:
             return ToolResult(f"error: {e}", is_error=True)
         ctx.read_paths.add(str(path))  # written files count as seen (edit guard)
-        result = f"wrote {len(content.encode('utf-8'))} bytes to {path}"
+        result = f"wrote {len(encoded)} bytes to {path}"
         return ToolResult(
             result + await diagnostics_section(ctx, path),
             metadata={"summary": change_summary(path, ctx.cwd, old, content)},

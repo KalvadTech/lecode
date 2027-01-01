@@ -120,7 +120,7 @@ def test_untrusted_repository_hooks_never_run(headless, monkeypatch, args, env, 
     assert marker.exists() is trusted
 
 
-@pytest.mark.parametrize("level", [None, "none", "low", "medium", "high"])
+@pytest.mark.parametrize("level", [None, "auto", "none", "low", "medium", "high", "max"])
 @pytest.mark.parametrize("output_format", ["text", "json"])
 def test_headless_thinking_reaches_model_request(headless, monkeypatch, level, output_format):
     tmp_path, use_script = headless
@@ -133,7 +133,7 @@ def test_headless_thinking_reaches_model_request(headless, monkeypatch, level, o
     flags = [] if level is None else ["--thinking", level]
     result = runner.invoke(app, ["-p", "hi", *flags, "--output-format", output_format])
     assert result.exit_code == EXIT_OK, result.output
-    expected = "high" if level is None else None if level == "none" else level
+    expected = "high" if level is None else None if level in ("auto", "none") else level
     assert provider.requests[0]["kwargs"]["reasoning_effort"] == expected
     assert config_path.read_text() == original
 

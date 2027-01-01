@@ -14,33 +14,10 @@ import re
 from typing import Any
 
 from lecode.config.models import PermissionRule
+from lecode.tool_names import mcp_parts, normalize_mcp_name
 
 #: MCP servers whose tools are read-equivalent (web search/fetch, docs lookup).
 READ_EQUIV_MCP_SERVERS = frozenset({"exa", "context7", "grep-app"})
-
-
-def mcp_parts(tool_name: str) -> tuple[str, str] | None:
-    """Split an MCP tool name into (server, tool); None for non-MCP tools."""
-    if tool_name.startswith("mcp:"):
-        parts = tool_name.split(":", 2)
-        if len(parts) == 3 and parts[1] and parts[2]:
-            return parts[1], parts[2]
-        return None
-    if tool_name.startswith("mcp__"):
-        rest = tool_name[5:]
-        if "__" in rest:
-            server, tool = rest.split("__", 1)
-            if server and tool:
-                return server, tool
-    return None
-
-
-def normalize_mcp_name(tool_name: str) -> str:
-    """Canonical ``mcp:<server>:<tool>`` form (underscores in server → dashes)."""
-    parts = mcp_parts(tool_name)
-    if parts is None:
-        return tool_name
-    return f"mcp:{parts[0].replace('_', '-')}:{parts[1]}"
 
 
 def is_read_equiv_mcp(tool_name: str) -> bool:
@@ -52,9 +29,8 @@ def is_read_equiv_mcp(tool_name: str) -> bool:
 
 def target_of(tool_name: str, args: dict[str, Any]) -> str:
     """The string permission rules match against for a tool call."""
-    parts = mcp_parts(tool_name)
-    if parts is not None:
-        return f"mcp:{parts[0].replace('_', '-')}:{parts[1]}"
+    if mcp_parts(tool_name) is not None:
+        return normalize_mcp_name(tool_name)
     if tool_name == "bash":
         return str(args.get("command", ""))
     if tool_name in ("read", "write", "edit", "list_dir"):

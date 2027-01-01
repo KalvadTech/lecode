@@ -87,7 +87,7 @@ async def test_models_respects_hidden_models(tmp_path, monkeypatch):
 async def test_thinking_show_and_set(tmp_path, monkeypatch):
     app, _, out = make_app(tmp_path, monkeypatch, [])
     await app.handle_command("/thinking")
-    assert "thinking: medium" in out.getvalue()
+    assert "thinking: auto" in out.getvalue()
     await app.handle_command("/thinking high")
     assert app.config.llm.thinking == "high"
     await app.handle_command("/reasoning")
@@ -98,7 +98,7 @@ async def test_thinking_invalid_level(tmp_path, monkeypatch):
     app, _, out = make_app(tmp_path, monkeypatch, [])
     await app.handle_command("/thinking bogus")
     assert "unknown thinking level: bogus" in out.getvalue()
-    assert app.config.llm.thinking == "medium"
+    assert app.config.llm.thinking == "auto"
 
 
 async def test_thinking_passed_as_reasoning_effort(tmp_path, monkeypatch):
@@ -115,12 +115,12 @@ async def test_thinking_passed_as_reasoning_effort(tmp_path, monkeypatch):
 
 async def test_thinking_updates_statusline_reasoning(tmp_path, monkeypatch):
     app, _, _ = make_app(tmp_path, monkeypatch, [])
-    assert app.status.reasoning is None  # at startup baseline (medium)
+    assert app.status.reasoning is None  # at startup baseline (auto)
     await app.handle_command("/thinking high")
     assert app.status.reasoning == "High"
     await app.handle_command("/thinking none")
     assert app.status.reasoning == "None"
-    await app.handle_command("/thinking medium")  # back to baseline hides it
+    await app.handle_command("/thinking auto")  # back to baseline hides it
     assert app.status.reasoning is None
 
 

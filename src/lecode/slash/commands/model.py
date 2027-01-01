@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast, get_args
 
-from lecode.config.models import PermissionMode, ThinkingLevel
+from lecode.config.models import PermissionMode
 from lecode.providers.catalog import (
     AmbiguousModelError,
     ModelNotFoundError,
 )
+from lecode.providers.thinking import describe_thinking, thinking_levels
 from lecode.tui.statusline import human_tokens
 
 if TYPE_CHECKING:
@@ -48,6 +49,10 @@ async def cmd_model(app: TuiApp, args: list[str]) -> None:
     app.status.context_window = info.context_window
     app.refresh()
     app.feed.info(f"model: {info.id}")
+    if (level := app.config.llm.thinking) not in thinking_levels(info.id, app.catalog):
+        app.set_thinking("auto")
+        shown = describe_thinking("auto", info.id, app.catalog)
+        app.feed.info(f"thinking: {shown} ({level} is not available for this model)")
 
 
 def _is_hidden(model_id: str, hidden: list[str]) -> bool:
@@ -98,16 +103,19 @@ async def cmd_models_subagent(app: TuiApp, args: list[str]) -> None:
 
 async def cmd_thinking(app: TuiApp, args: list[str]) -> None:
     """``/thinking [level]``: show/set the reasoning effort (next turns)."""
-    levels = get_args(ThinkingLevel)
+    model = app.config.llm.model
+    levels = thinking_levels(model, app.catalog)
     if not args:
-        app.feed.info(f"thinking: {app.config.llm.thinking} (one of: {', '.join(levels)})")
+        shown = describe_thinking(app.config.llm.thinking, model, app.catalog)
+        app.feed.info(f"thinking: {shown} (one of: {', '.join(levels)})")
         return
     level = args[0].lower()
     if level not in levels:
         app.feed.error(f"unknown thinking level: {level} (one of: {', '.join(levels)})")
         return
-    app.set_thinking(cast(ThinkingLevel, level))
-    app.feed.info(f"thinking: {level} (applies from the next turn)")
+    app.set_thinking(level)
+    shown = describe_thinking(app.config.llm.thinking, model, app.catalog)
+    app.feed.info(f"thinking: {shown} (applies from the next turn)")
 
 
 # -- permissions ------------------------------------------------------------------

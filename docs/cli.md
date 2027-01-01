@@ -179,7 +179,8 @@ session updates. Permission `ask` rules become `session/request_permission`;
 
 Each session offers three config options: `mode` (the same modes as
 `session/set_mode`), `model` (the catalog, minus `ui.hidden_models`) and
-`thinking` (`none`, `low`, `medium`, `high`). Clients that get config options
+`thinking` (`auto` plus the levels the model supports; a model switch drops a
+level the new model lacks back to `auto`). Clients that get config options
 show the mode from the `mode` option, so every mode change (through either
 method or `/mode`) sends a `config_option_update`. A pick applies to that
 session only. A model pick is saved on the session, so

@@ -26,6 +26,7 @@ lecode is an agent that runs tools on your machine. Some behaviors are
 - Hooks can narrow but never widen a permission decision — a hook that
   tries to widen is ignored, by design.
 
-Genuine vulnerabilities include: bypassing a `deny` rule or `readonly`
-mode, exfiltrating secrets outside the declared tool surface, and config or
+Genuine vulnerabilities include: bypassing a `deny` rule (other than the
+[documented gaps](docs/configuration.md#what-deny-rules-guarantee)) or
+`readonly` mode, exfiltrating secrets outside the declared tool surface, and config or
 session files written with unsafe permissions.
