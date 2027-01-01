@@ -2,7 +2,7 @@
 
 Hooks are shell commands fired on lifecycle events. They wrap tool calls and
 session events, and they can **only narrow** permission verdicts (Allow →
-Ask/Deny) — never widen them. Deny rules stay unbypassable.
+Ask/Deny) — never widen them. A deny rule always wins over a hook's verdict.
 
 ## Configuration
 

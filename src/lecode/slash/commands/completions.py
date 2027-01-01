@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING
 
-from lecode.config.models import ThinkingLevel
 from lecode.multimodal import format_size
+from lecode.providers.thinking import thinking_levels
 from lecode.slash.commands._common import _clip, _text_of
 from lecode.slash.commands.model import PERMISSION_MODES, _is_hidden
 from lecode.slash.commands.onboarding import TUTOR_TOPICS
@@ -75,7 +75,8 @@ def _complete_pierre(app: TuiApp, args: list[str]) -> list[CompletionRow]:
 def _complete_thinking(app: TuiApp, args: list[str]) -> list[CompletionRow]:
     if args:
         return []
-    return [(level, level, "thinking level") for level in get_args(ThinkingLevel)]
+    levels = thinking_levels(app.config.llm.model, app.catalog)
+    return [(level, level, "thinking level") for level in levels]
 
 
 def _complete_mode(app: TuiApp, args: list[str]) -> list[CompletionRow]:

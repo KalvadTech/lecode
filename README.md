@@ -53,7 +53,9 @@ behind your back.
   context sizes light violet to logo purple, both relative to the rows shown.
 - **Real permissions, not vibes.** Two modes (`yolo` by default, `readonly`
   via `--safe` when you want a look-but-don't-touch agent), glob + regex
-  rules, last-match-wins, unbypassable denies, doom-loop detection, and
+  rules, last-match-wins, denies that no allow rule, approval or mode can
+  override ([what they do and don't catch](docs/configuration.md#what-deny-rules-guarantee)),
+  doom-loop detection, and
   lifecycle hooks that can narrow — never widen — any decision.
 - **Money is a metric.** Live token + cost totals in the statusline, and a
   `tokens in/out · cost` summary every time a chat ends.
@@ -67,7 +69,7 @@ behind your back.
   extension host, and your scrollback stays intact.
 - **Other terminal agents** — the defaults differ: a <300-token system
   prompt instead of a manifest, append-only JSONL sessions you can grep,
-  two hard permission modes with unbypassable denies, and live cost in the
+  two hard permission modes, deny rules that always win, and live cost in the
   statusline. Provider-agnostic by design — any OpenAI-compatible endpoint,
   including keyless local models; `--setup` imports pi/opencode configs.
 - **What you give up** — no editor integration, a smaller ecosystem,

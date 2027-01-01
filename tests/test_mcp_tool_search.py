@@ -113,3 +113,16 @@ async def test_disable_enable_cycle_keeps_deferral(deferred_runtime):
     assert not any(n.startswith("mcp:test:") for n in runtime.registry.names())
     assert TOOL_SEARCH_NAME in runtime.registry.names()
     assert manager.deferred_count("test") == 4
+
+
+async def test_tools_config_hides_deferred_tools_from_search(tmp_path, monkeypatch):
+    monkeypatch.setenv("LECODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    config = deferred_config(2)
+    config.tools.enabled = {"mcp:test:echo": False}
+    runtime = build_runtime(config, tmp_path, auto_approve=True)
+    manager = await attach_mcp(runtime.registry, runtime.ctx)
+    try:
+        assert manager.deferred_count("test") == 3
+        assert manager.search_tools("echo") == []
+    finally:
+        await manager.shutdown()

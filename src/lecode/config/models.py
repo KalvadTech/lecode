@@ -11,10 +11,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
+from lecode.tool_names import normalize_mcp_name
+
 #: Current on-disk schema version. Bump when adding a migration.
 CURRENT_SCHEMA_VERSION = 2
 
-ThinkingLevel = Literal["none", "low", "medium", "high"]
+#: ``auto`` is the model's own default from the live catalog.
+ThinkingLevel = Literal["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
 AuthPolicy = Literal["auto", "required", "none"]
 PermissionMode = Literal["readonly", "yolo"]
 
@@ -41,7 +44,7 @@ class LlmConfig(BaseModel):
     model: str = "deepseek/deepseek-v4-flash"
     api_key: str | None = None
     base_url: str | None = None
-    thinking: ThinkingLevel = "medium"
+    thinking: ThinkingLevel = "auto"
     # Run-only headers from --header; excluded from the config schema and serialization.
     _cli_headers: dict[str, str] = PrivateAttr(default_factory=dict)
     connect_timeout_s: float = 10.0
@@ -81,6 +84,23 @@ class ToolsConfig(BaseModel):
 
     enabled: dict[str, bool] = Field(default_factory=dict)
     allowlist: list[str] = Field(default_factory=list)
+
+    def permits(self, name: str) -> bool:
+        """Whether ``name`` may be registered; MCP tools match in either spelling."""
+        wanted = normalize_mcp_name(name)
+        if any(not on and normalize_mcp_name(key) == wanted for key, on in self.enabled.items()):
+            return False
+        return not self.allowlist or wanted in map(normalize_mcp_name, self.allowlist)
+
+    def narrowed_by(self, project: ToolsConfig) -> ToolsConfig:
+        """These limits plus a project's: a tool is on only when both permit it."""
+        enabled = {
+            **project.enabled,
+            **{name: False for name, on in self.enabled.items() if not on},
+        }
+        if self.allowlist:
+            enabled |= {name: False for name in self.allowlist if not project.permits(name)}
+        return ToolsConfig(enabled=enabled, allowlist=self.allowlist or project.allowlist)
 
 
 class WorktreeConfig(BaseModel):

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from lecode.config.models import Config
+from lecode.config.models import Config, ToolsConfig
 from lecode.permission import AllowAlways, Decision, Deny, PermissionChecker
 from lecode.permission.checker import CheckResult
 from lecode.providers.types import ChatMessage
@@ -166,18 +166,26 @@ async def authorize_tool(
 
 
 class ToolRegistry:
-    """Named tools; ``allowed`` limits every registration, including later ones."""
+    """Named tools; ``allowed`` and ``limits`` apply to every registration, including later ones."""
 
     def __init__(
-        self, tools: list[Tool] | None = None, *, allowed: Iterable[str] | None = None
+        self,
+        tools: list[Tool] | None = None,
+        *,
+        allowed: Iterable[str] | None = None,
+        limits: ToolsConfig | None = None,
     ) -> None:
         self._tools: dict[str, Tool] = {}
         self._allowed = frozenset(allowed) if allowed is not None else None
+        self._limits = limits or ToolsConfig()
         for tool in tools or []:
             self.register(tool)
 
+    def permits(self, name: str) -> bool:
+        return (self._allowed is None or name in self._allowed) and self._limits.permits(name)
+
     def register(self, tool: Tool) -> None:
-        if self._allowed is None or tool.name in self._allowed:
+        if self.permits(tool.name):
             self._tools[tool.name] = tool
 
     def unregister(self, name: str) -> None:

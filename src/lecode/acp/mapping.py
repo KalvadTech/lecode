@@ -256,7 +256,6 @@ def commands_update(commands: Iterable[tuple[str, str, str | None]]) -> Availabl
     )
 
 
-THINKING_LEVELS: tuple[ThinkingLevel, ...] = ("none", "low", "medium", "high")
 MODE_OPTION = "mode"
 MODEL_OPTION = "model"
 THINKING_OPTION = "thinking"
@@ -268,6 +267,7 @@ def config_options(
     model: str,
     models: Iterable[tuple[str, str]],
     thinking: ThinkingLevel,
+    levels: Iterable[ThinkingLevel],
 ) -> list[SessionConfigOptionSelect | Any]:
     """Mode, model and thinking pickers.
 
@@ -275,6 +275,9 @@ def config_options(
     Clients that get config options show the mode from the ``mode`` option and
     ignore the separate ``modes`` state, so the mode must be one of them.
     """
+    thinking_choices = list(levels)
+    if thinking not in thinking_choices:
+        thinking_choices.append(thinking)
     choices = [SessionConfigSelectOption(value=mid, name=name) for mid, name in models]
     if model not in {c.value for c in choices}:
         choices.insert(0, SessionConfigSelectOption(value=model, name=model))
@@ -306,7 +309,7 @@ def config_options(
             current_value=thinking,
             options=[
                 SessionConfigSelectOption(value=level, name=level.title())
-                for level in THINKING_LEVELS
+                for level in thinking_choices
             ],
         ),
     ]

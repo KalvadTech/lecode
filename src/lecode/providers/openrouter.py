@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from lecode.providers.catalog import Modalities, ModelInfo, Pricing
+from lecode.providers.catalog import Modalities, ModelInfo, Pricing, ReasoningInfo
 from lecode.providers.openai_compat import ChatClient
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -62,6 +62,22 @@ def _per_million(pricing: dict[str, Any], key: str) -> float | None:
         return None
 
 
+def _reasoning(item: dict[str, Any], supported: list[str]) -> ReasoningInfo | None:
+    data = item.get("reasoning")
+    if not isinstance(data, dict):
+        if supported and "reasoning" not in supported:
+            return ReasoningInfo(supported=False)
+        return None
+    efforts = data.get("supported_efforts")
+    default = data.get("default_effort")
+    return ReasoningInfo(
+        efforts=[e for e in efforts if isinstance(e, str)] if isinstance(efforts, list) else None,
+        default_effort=default if isinstance(default, str) else None,
+        default_enabled=data.get("default_enabled") is not False,
+        mandatory=data.get("mandatory") is True,
+    )
+
+
 def map_remote_model(item: dict[str, Any]) -> ModelInfo | None:
     """Map one ``/models`` entry to :class:`ModelInfo`.
 
@@ -100,6 +116,7 @@ def map_remote_model(item: dict[str, Any]) -> ModelInfo | None:
         ),
         supports_tools="tools" in supported if supported else True,
         supports_reasoning="reasoning" in supported,
+        reasoning=_reasoning(item, supported),
         created=created,
     )
 

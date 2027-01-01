@@ -536,7 +536,7 @@ async def test_open_sends_commands_usage_and_config_options(env: Path) -> None:
     assert options["model"].current_value == "deepseek/deepseek-v4-flash"
     assert "openai/gpt-4o" in {o.value for o in options["model"].options}
     assert options["model"].category == "model"
-    assert options["thinking"].current_value == "medium"
+    assert options["thinking"].current_value == "auto"
     commands = client.of(AvailableCommandsUpdate)[0].available_commands
     assert {c.name for c in commands} == {"compact", "mode", "status", "greet"}
     usage = client.of(UsageUpdate)[0]
@@ -662,6 +662,34 @@ async def test_first_prompt_titles_the_session(env: Path) -> None:
     assert SessionStore().open(session.session_id).meta.name == "Fix login bug"
     usage = client.of(UsageUpdate)[-1]
     assert usage.used == 50 and usage.cost is not None and usage.cost.amount > 0
+
+
+async def test_title_arriving_mid_answer_keeps_the_answer(env: Path) -> None:
+    client = RecordingClient()
+
+    streaming = asyncio.Event()
+
+    class TitleFirst(AcpProvider):
+        async def complete(self, *args: Any, **kwargs: Any) -> CompletedMessage:
+            await streaming.wait()
+            return await super().complete(*args, **kwargs)
+
+        async def _stream(self, entry: Any) -> AsyncIterator[Any]:
+            streaming.set()
+            async with asyncio.timeout(5):
+                while not client.of(SessionInfoUpdate):
+                    await asyncio.sleep(0)
+            async for event in super()._stream(entry):
+                yield event
+
+    provider = TitleFirst([{"text": "the answer"}], title="Fix login bug")
+    async with _connect(_agent(provider), client) as conn:
+        session = await conn.new_session(cwd=str(env))
+        await conn.prompt(session_id=session.session_id, prompt=_prompt("hi"))
+    assert client.text() == "the answer"
+    store = SessionStore()
+    messages = store.load_for_model(store.open(session.session_id))
+    assert [m["role"] for m in messages] == ["user", "assistant"]
 
 
 async def test_load_session_is_not_retitled(env: Path) -> None:
@@ -931,3 +959,45 @@ async def test_mode_changes_keep_the_option_in_step(env: Path) -> None:
         _option(u.config_options, "mode").current_value for u in client.of(ConfigOptionUpdate)
     ]
     assert updates == ["readonly", "yolo"]
+
+
+async def test_thinking_options_follow_the_model(env: Path) -> None:
+    from lecode.providers.catalog import Catalog, ReasoningInfo
+
+    first, second = sample_catalog().all()[:2]
+    flash = first.model_copy(
+        update={
+            "reasoning": ReasoningInfo(
+                efforts=["max", "high", "low"], default_effort="high", mandatory=True
+            )
+        }
+    )
+    provider = AcpProvider([{"text": "ok"}])
+    config = Config()
+    config.llm.model = second.id
+    agent = _agent(provider, config)
+
+    async def catalog(_: Config) -> Catalog:
+        return Catalog([flash, second])
+
+    agent._catalog_loader = catalog
+    async with _connect(agent, RecordingClient()) as conn:
+        session = await conn.new_session(cwd=str(env))
+        await conn.set_config_option(
+            config_id="thinking", session_id=session.session_id, value="medium"
+        )
+        response = await conn.set_config_option(
+            config_id="model", session_id=session.session_id, value=flash.id
+        )
+        thinking = _option(response.config_options, "thinking")
+        assert thinking.current_value == "auto"
+        assert [o.value for o in thinking.options] == ["auto", "low", "high", "max"]
+        # Clients may resend a saved level the model does not list; it stays visible.
+        response = await conn.set_config_option(
+            config_id="thinking", session_id=session.session_id, value="medium"
+        )
+        thinking = _option(response.config_options, "thinking")
+        assert thinking.current_value == "medium"
+        assert "medium" in [o.value for o in thinking.options]
+        await conn.prompt(session_id=session.session_id, prompt=_prompt("hi"))
+    assert provider.requests[0]["kwargs"]["reasoning_effort"] == "medium"

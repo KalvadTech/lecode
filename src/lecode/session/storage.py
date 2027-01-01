@@ -920,8 +920,8 @@ class SessionStore:
                 for line in source:
                     record = parse_record(line.decode("utf-8"))
                     if isinstance(record, EventRecord):
-                        if record.kind in {"provider_usage", REASONING_REJECTED}:
-                            continue  # Request bookkeeping cannot change the conversation.
+                        if record.kind in {"provider_usage", "rename", REASONING_REJECTED}:
+                            continue  # None of these change the conversation.
                         if not include_derivations and record.kind in {"compact", "memory_usage"}:
                             continue
                         if not include_worker_events and record.kind in {
