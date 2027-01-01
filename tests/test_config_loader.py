@@ -265,3 +265,42 @@ def test_worktree_validation_rejects_wrong_types(global_dir, tmp_path, value):
     (global_dir / "config.toml").write_text(f"[worktree]\nvalidation = {value}\n")
     with pytest.raises(ValueError, match=r"worktree\.validation"):
         load_config(cwd=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("global_tools", "project_tools", "allowed", "blocked"),
+    [
+        ("enabled = { bash = false }", "enabled = { bash = true }", {"read"}, {"bash"}),
+        ("enabled = { bash = false }", "enabled = { write = false }", {"read"}, {"bash", "write"}),
+        ('allowlist = ["read"]', "allowlist = []", {"read"}, {"bash"}),
+        (
+            'allowlist = ["read", "grep"]',
+            'allowlist = ["read", "bash"]',
+            {"read"},
+            {"bash", "grep"},
+        ),
+        ('allowlist = ["read"]', 'allowlist = ["bash"]', set(), {"bash", "read"}),
+        ("", 'allowlist = ["read"]', {"read"}, {"bash"}),
+    ],
+)
+def test_project_config_can_only_narrow_tools(
+    global_dir, project, global_tools, project_tools, allowed, blocked
+):
+    root, cwd = project
+    (global_dir / "config.toml").write_text(f"schema_version = 2\n[tools]\n{global_tools}\n")
+    (root / ".lecode").mkdir()
+    (root / ".lecode" / "config.toml").write_text(f"schema_version = 2\n[tools]\n{project_tools}\n")
+    tools = load_config(cwd=cwd).config.tools
+    assert {name for name in allowed | blocked if tools.permits(name)} == allowed
+
+
+def test_project_config_re_enabling_a_tool_warns(global_dir, project):
+    root, cwd = project
+    (global_dir / "config.toml").write_text(
+        "schema_version = 2\n[tools]\nenabled = { bash = false }\n"
+    )
+    (root / ".lecode").mkdir()
+    (root / ".lecode" / "config.toml").write_text(
+        "schema_version = 2\n[tools]\nenabled = { bash = true }\n"
+    )
+    assert any("bash" in warning for warning in load_config(cwd=cwd).warnings)
