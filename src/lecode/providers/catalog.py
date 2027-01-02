@@ -9,7 +9,28 @@ context window); headless cost limits reject unknown prices before a call.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from pydantic import BaseModel
+
+
+def _token_count(value: Any) -> int:
+    return value if type(value) is int and value > 0 else 0
+
+
+def cached_input_tokens(usage: Mapping[str, Any] | None) -> tuple[int, int]:
+    """Prompt tokens read from and written to the provider's prompt cache.
+
+    Both are part of the reported prompt tokens, not on top of them. Accepts our
+    stored keys and OpenRouter's ``prompt_tokens_details``; malformed counts are 0.
+    """
+    usage = usage or {}
+    details = usage.get("prompt_tokens_details")
+    details = details if isinstance(details, Mapping) else usage
+    return _token_count(details.get("cached_tokens")), _token_count(
+        details.get("cache_write_tokens")
+    )
 
 
 class Pricing(BaseModel):
@@ -19,6 +40,25 @@ class Pricing(BaseModel):
     completion: float
     #: False when the endpoint omitted or returned invalid prices; zero can be free.
     known: bool = True
+    #: Cached prompt tokens; ``None`` (not listed) charges them at the prompt price.
+    cache_read: float | None = None
+    cache_write: float | None = None
+
+    def cost(
+        self, input_tokens: int, output_tokens: int, usage: Mapping[str, Any] | None = None
+    ) -> float:
+        """USD for one call; ``usage`` says how much of the input went through the cache."""
+        read, written = cached_input_tokens(usage)
+        cache_counted_in_input = read + written <= input_tokens
+        fresh = input_tokens - read - written if cache_counted_in_input else input_tokens
+        read_price = self.prompt if self.cache_read is None else self.cache_read
+        write_price = self.prompt if self.cache_write is None else self.cache_write
+        return (
+            fresh * self.prompt
+            + read * read_price
+            + written * write_price
+            + output_tokens * self.completion
+        ) / 1e6
 
 
 class Modalities(BaseModel):

@@ -6,7 +6,12 @@ import math
 from collections.abc import AsyncIterator
 from typing import Any
 
-from lecode.providers.catalog import AmbiguousModelError, Catalog, ModelNotFoundError
+from lecode.providers.catalog import (
+    AmbiguousModelError,
+    Catalog,
+    ModelNotFoundError,
+    cached_input_tokens,
+)
 from lecode.providers.openai_compat import ProviderError
 from lecode.providers.types import ChatMessage, CompletedMessage, StreamEvent, Usage, collect
 
@@ -31,6 +36,7 @@ class BudgetedProvider:
         self.cost_usd = 0.0
         self.input_tokens = 0
         self.output_tokens = 0
+        self.cached_tokens = 0
         self.error: CostLimitError | None = None
         self.usage_incomplete = False
 
@@ -76,8 +82,7 @@ class BudgetedProvider:
                 raise ValueError("invalid cost")
             cost = float(usage["cost_usd"])
         else:
-            pricing = self.catalog.get(model).pricing
-            cost = (tokens[0] * pricing.prompt + tokens[1] * pricing.completion) / 1e6
+            cost = self.catalog.get(model).pricing.cost(tokens[0], tokens[1], usage)
         if not math.isfinite(cost) or cost < 0:
             raise ValueError("invalid cost")
         return tokens[0], tokens[1], cost
@@ -91,6 +96,7 @@ class BudgetedProvider:
             return False
         self.input_tokens += input_tokens
         self.output_tokens += output_tokens
+        self.cached_tokens += cached_input_tokens(usage)[0]
         self.cost_usd += cost
         if self.cost_usd >= self.max_cost:
             self.error = self.error or CostLimitError(f"cost limit reached (${self.max_cost:g})")

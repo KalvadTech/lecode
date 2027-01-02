@@ -108,8 +108,10 @@ def estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
-def format_cost(cost_usd: float) -> str:
-    """Four decimals under one dollar, two decimals at or above."""
+def format_cost(cost_usd: float, *, incomplete: bool = False) -> str:
+    """Four decimals under one dollar, two at or above; no known spend is "unknown"."""
+    if incomplete and not cost_usd:
+        return "unknown"
     return f"${cost_usd:.4f}" if cost_usd < 1 else f"${cost_usd:.2f}"
 
 

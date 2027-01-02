@@ -33,8 +33,14 @@ from lecode.config.models import Config
 from lecode.extras.background import BACKGROUND_EXTRA
 from lecode.hooks import STOP
 from lecode.providers.budget import BudgetedProvider, CostLimitError
-from lecode.providers.catalog import AmbiguousModelError, Catalog, ModelNotFoundError
+from lecode.providers.catalog import (
+    AmbiguousModelError,
+    Catalog,
+    ModelNotFoundError,
+    cached_input_tokens,
+)
 from lecode.providers.openai_compat import ProviderError
+from lecode.providers.openrouter import prompt_cache_body
 from lecode.providers.reasoning import merge_reasoning_details, outgoing_messages
 from lecode.providers.retry import retry_async
 from lecode.providers.thinking import reasoning_effort
@@ -250,6 +256,8 @@ class UsageTotals:
     context_tokens: int = 0
     unknown_usage_calls: int = 0
     usage_incomplete: bool = False
+    #: Input tokens read from the provider's prompt cache (part of input_tokens).
+    cached_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -273,6 +281,7 @@ class _CallUsage:
     cost_usd: float
     incomplete: bool
     cost_known: bool
+    cached_tokens: int = 0
 
 
 def _usage_tokens(usage: dict[str, Any]) -> tuple[int, int]:
@@ -302,6 +311,7 @@ class _RunState:
     started_at: float
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_tokens: int = 0
     cost_usd: float = 0.0
     usage_incomplete: bool = False
     unknown_usage_calls: int = 0
@@ -508,6 +518,7 @@ class AgentRunner:
             call_usage = self._usage_cost(self.model, usage)
             state.input_tokens += call_usage.input_tokens
             state.output_tokens += call_usage.output_tokens
+            state.cached_tokens += call_usage.cached_tokens
             state.cost_usd += call_usage.cost_usd
             state.usage_incomplete |= call_usage.incomplete
 
@@ -574,6 +585,7 @@ class AgentRunner:
         )
         state.input_tokens += call_usage.input_tokens
         state.output_tokens += call_usage.output_tokens
+        state.cached_tokens += call_usage.cached_tokens
         state.cost_usd += call_usage.cost_usd
         state.context_tokens = call_usage.input_tokens or state.context_tokens
         history.append(completed.as_message())
@@ -682,6 +694,7 @@ class AgentRunner:
             call_usage = self._usage_cost(review_model, usage)
             state.input_tokens += call_usage.input_tokens
             state.output_tokens += call_usage.output_tokens
+            state.cached_tokens += call_usage.cached_tokens
             state.cost_usd += call_usage.cost_usd
             state.usage_incomplete |= call_usage.incomplete
             state.unknown_usage_calls += int(usage is None)
@@ -749,6 +762,7 @@ class AgentRunner:
                 context_tokens=state.context_tokens,
                 unknown_usage_calls=state.unknown_usage_calls,
                 usage_incomplete=state.usage_incomplete,
+                cached_tokens=state.cached_tokens,
             ),
             tool_calls=state.tool_calls,
             elapsed_s=elapsed_s,
@@ -853,6 +867,9 @@ class AgentRunner:
                     tools=tools,
                     reasoning_effort=effort,
                     max_tokens=headroom,
+                    extra_body=prompt_cache_body(
+                        self.model, self.config.llm, self._catalog or self.ctx.catalog
+                    ),
                 )
 
             try:
@@ -1212,6 +1229,10 @@ class AgentRunner:
     # -- usage / cost ---------------------------------------------------------------
 
     def _usage_cost(self, model: str, usage: dict[str, Any] | None) -> _CallUsage:
+        """Tokens and cost of one call, with the share of input read from the cache."""
+        return replace(self._priced_call(model, usage), cached_tokens=cached_input_tokens(usage)[0])
+
+    def _priced_call(self, model: str, usage: dict[str, Any] | None) -> _CallUsage:
         """Input/output tokens, cost in USD, incompleteness, and cost availability."""
         if isinstance(self.provider, BudgetedProvider):
             # Partial snapshots retain billable usage; admission checks remain strict.
@@ -1242,7 +1263,7 @@ class AgentRunner:
             pricing = self._catalog.get(model).pricing
         except ModelNotFoundError, AmbiguousModelError:
             return _CallUsage(in_tok, out_tok, 0.0, incomplete=True, cost_known=False)
-        cost = (in_tok * pricing.prompt + out_tok * pricing.completion) / 1e6
+        cost = pricing.cost(in_tok, out_tok, usage)
         return _CallUsage(
             in_tok,
             out_tok,
@@ -1268,6 +1289,8 @@ class AgentRunner:
             "cost_usd": call_usage.cost_usd,
         }
         usage.update(_usage_availability(completed.usage, call_usage.cost_known))
+        if call_usage.cached_tokens:
+            usage["cached_tokens"] = call_usage.cached_tokens
         if call_usage.incomplete:
             usage["incomplete"] = True
         self._persist_message(completed.as_message(), usage)
