@@ -11,7 +11,7 @@ dependencies = [
     "httpx==0.29.0",
     "pydantic==2.14.4",
     "PyYAML==6.0.5",
-    "mcp==2.3.0",
+    "mcp==2.4.1",
     "tree-sitter==0.27.0",
     "tree-sitter-bash==0.25.1",
     "tree-sitter-c==0.24.2",
@@ -25,8 +25,8 @@ dependencies = [
     "tree-sitter-rust==0.24.2",
     "tree-sitter-typescript==0.23.2",
     "tree-sitter-zig==1.1.2",
-    "typer==0.29.5",
-    "agent-client-protocol==1.1.0",
+    "typer==0.30.1",
+    "agent-client-protocol==1.2.0",
 ]
 
 [project.scripts]
